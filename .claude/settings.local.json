@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dart run *)",
+      "Bash(dart analyze *)",
+      "Bash(del \"c:\\\\opendur\\\\lib\\\\features\\\\investments\\\\domain\\\\asset_type.dart\")",
+      "Bash(Get-ChildItem -Path \"c:\\\\opendur\\\\lib\\\\features\" -Directory)",
+      "Bash(Select-Object Name)",
+      "Bash(del \"c:\\\\opendur\\\\lib\\\\features\\\\income\\\\domain\\\\allocation_result_model.freezed.dart\")",
+      "Bash(del \"c:\\\\opendur\\\\lib\\\\features\\\\income\\\\domain\\\\allocation_result_model.g.dart\")",
+      "Bash(awk -F/ '{print $NF}')",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(git push *)",
+      "PowerShell(netstat -ano)"
+    ]
+  }
+}

@@ -1,0 +1,118 @@
+name: opendur
+description: "OpenDur — Your money. Your future. On autopilot."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.11.5
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+
+  # State management
+  flutter_riverpod: ^2.5.0
+  riverpod_annotation: ^2.3.0
+
+  # Networking
+  dio: ^5.4.0
+
+  # Firebase
+  firebase_core: ^3.6.0
+  firebase_auth: ^5.2.0
+  cloud_firestore: ^5.3.0
+  firebase_messaging: ^15.0.0
+
+  # Charts
+  fl_chart: ^0.67.0
+  webview_flutter: ^4.10.0       # Android + iOS WebView
+  webview_windows: ^0.2.2        # Windows WebView2
+
+  # Local storage
+  hive_flutter: ^1.1.0
+  hive: ^2.2.3
+  path_provider: ^2.1.3
+
+  # Localisation / formatting
+  intl: ^0.19.0
+
+  # Auth
+  google_sign_in: ^6.2.0
+
+  # UI helpers
+  cached_network_image: ^3.3.0
+  shimmer: ^3.0.0
+  lottie: ^3.1.0
+  google_fonts: ^6.2.1
+  flutter_screenutil: ^5.9.3
+
+  # Navigation
+  go_router: ^13.2.0
+
+  # Models / serialization
+  freezed_annotation: ^2.4.0
+  json_annotation: ^4.9.0
+  uuid: ^4.4.0
+
+  # Notifications
+  flutter_local_notifications: ^17.1.0
+
+  # Connectivity
+  connectivity_plus: ^6.0.3
+
+  # File picking (bank statement CSV / PDF upload)
+  file_picker: ^8.1.6
+
+  # PDF text extraction for bank statements
+  syncfusion_flutter_pdf: ^26.1.35
+
+  # Markdown rendering for Dur AI responses
+  flutter_markdown: ^0.7.4
+
+  # Voice: text-to-speech and audio capture for Whisper transcription
+  flutter_tts: ^4.0.0
+  record: ^5.2.0   # WASAPI audio capture with real amplitude stream (Windows/Android/iOS)
+  audioplayers: ^6.0.0  # WAV playback for Google TTS audio (Windows/Android/iOS)
+
+  # Desktop window management (size, position, always-on-top, frameless)
+  window_manager: ^0.3.9
+
+  # Screen resolution / DPI detection (wallpaper mode layout)
+  screen_retriever: ^0.1.9
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.4.0
+  riverpod_generator: ^2.4.0
+  freezed: ^2.5.0
+  json_serializable: ^6.8.0
+  flutter_launcher_icons: ^0.14.3
+
+flutter:
+  uses-material-design: true
+
+
+  assets:
+    - assets/opendur_logo1.png
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/opendur_logo1.png"
+  min_sdk_android: 21
+  remove_alpha_ios: true
+  web:
+    generate: false
+
+# record_linux 0.7.2 doesn't implement the record_platform_interface 1.5.0
+# signatures (hasPermission {request} + startStream). Override with a patched
+# local stub — the Linux code never runs on Windows, it just needs to compile.
+dependency_overrides:
+  record_linux:
+    path: local_packages/record_linux
+

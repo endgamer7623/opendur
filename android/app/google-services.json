@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "865489495965",
+    "project_id": "opendur-9faee",
+    "storage_bucket": "opendur-9faee.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:865489495965:android:9f63133c9197aea2a37174",
+        "android_client_info": {
+          "package_name": "com.example.opendur"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "865489495965-haevvghj6pvsvmi40qjub5tjjfqpbtcp.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.opendur",
+            "certificate_hash": "1874907fb71d63dee6b09008773a58e8ea86093a"
+          }
+        },
+        {
+          "client_id": "865489495965-6ia1sl04505topb7f0qvbhq5bvvu790f.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAwmXDr2YUjo-VBfS4IbC78TD8cujJsaJA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "865489495965-6ia1sl04505topb7f0qvbhq5bvvu790f.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "865489495965-mort69fn1ans3hpnov9pi96q4539smb8.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.opendur"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
