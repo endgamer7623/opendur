@@ -692,6 +692,103 @@ def cancel_reminder(reminder_id: str) -> dict[str, Any]:
     return {"cancelled": True, "id": reminder_id, "text": r["text"]}
 
 
+# ── Vision-based clicking ─────────────────────────────────────────────────────
+
+def vision_click(description: str) -> dict[str, Any]:
+    """Click a UI element by visual description.
+
+    Tries Claude Haiku first, then the configured ollama_vision_model as fallback.
+    Always returns a dict — never raises.
+    """
+    import asyncio
+    import json as _json
+
+    print(f"  👁️  [ComputerService] vision_click: '{description}'")
+
+    _COORD_PROMPT = (
+        f'Locate this element on screen: "{description}". '
+        'Reply with ONLY a JSON object: {"x": <int>, "y": <int>} '
+        'using the center pixel coordinates. No other text.'
+    )
+
+    async def _try_claude(screen_b64: str, settings) -> str:
+        import anthropic
+        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+        response = await asyncio.wait_for(
+            client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=80,
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": screen_b64}},
+                    {"type": "text", "text": _COORD_PROMPT},
+                ]}],
+            ),
+            timeout=12.0,
+        )
+        return response.content[0].text.strip()
+
+    async def _try_vision_fallback(screen_b64: str, settings) -> str:
+        from openai import AsyncOpenAI
+        base = settings.ollama_base_url.rstrip('/')
+        if not base.endswith('/v1'):
+            base = f"{base}/v1"
+        vision_model = getattr(settings, "ollama_vision_model", "") or "meta-llama/llama-4-scout-17b-16e-instruct"
+        client = AsyncOpenAI(base_url=base, api_key=getattr(settings, "ollama_api_key", "") or "ollama")
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=vision_model,
+                max_tokens=80,
+                messages=[{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{screen_b64}"}},
+                    {"type": "text", "text": _COORD_PROMPT},
+                ]}],
+            ),
+            timeout=15.0,
+        )
+        return response.choices[0].message.content or ""
+
+    async def _run() -> dict[str, Any]:
+        from core.config import get_settings
+        settings = get_settings()
+
+        screen_b64 = capture_screen()
+        if not screen_b64:
+            return {"error": "Failed to capture screen"}
+
+        raw = ""
+        if settings.anthropic_api_key:
+            try:
+                raw = await _try_claude(screen_b64, settings)
+                print(f"  👁️  [vision_click] Claude returned: {raw[:60]}")
+            except asyncio.TimeoutError:
+                return {"error": "vision_click timed out (Claude 12s)"}
+            except Exception as e:
+                print(f"  👁️  [vision_click] Claude failed ({e}) — trying fallback")
+
+        if not raw:
+            try:
+                raw = await _try_vision_fallback(screen_b64, settings)
+                print(f"  👁️  [vision_click] Fallback returned: {raw[:60]}")
+            except Exception as e:
+                return {"error": f"vision_click all providers failed: {e}"}
+
+        if not raw:
+            return {"error": "vision_click: no vision provider available"}
+
+        raw = raw.replace("```json", "").replace("```", "").strip()
+        try:
+            coords = _json.loads(raw)
+            x, y = int(coords["x"]), int(coords["y"])
+        except Exception:
+            return {"error": f"Could not parse coordinates from: {raw!r}"}
+
+        result = mouse_click(x, y)
+        print(f"  👁️  [vision_click] Clicked ({x}, {y})")
+        return {"status": "clicked", "x": x, "y": y, "element": description, "click_result": result}
+
+    return asyncio.run(_run())
+
+
 # ── Music & Media ─────────────────────────────────────────────────────────────
 
 def play_on_spotify(query: str) -> dict[str, Any]:
@@ -726,11 +823,14 @@ def play_on_spotify(query: str) -> dict[str, Any]:
             "status": "search_results_shown",
             "query": query,
             "next_step": (
-                "Call capture_screen NOW. In the screenshot you will see a "
-                "'Top result' card on the left and a 'Songs' list on the right. "
-                "IGNORE the Top result card. Find the FIRST ROW in the 'Songs' "
-                "list (it has a track number, title, artist, and duration). "
-                "Double-click (clicks=2) anywhere on that first song row to play it."
+                "Call capture_screen NOW. Then use vision_click to play the song:\n"
+                "1. PREFERRED: click 'the large round green Play button in the top-right "
+                "of the top result card' — solid green circle with a white triangle.\n"
+                "2. ALTERNATIVE: click 'the album art image to the left of the first song "
+                "row in the Songs section'.\n"
+                "IMPORTANT: if the top result says 'Playlist' or 'Album', skip it and "
+                "click the first individual Song row instead. Read the title to confirm "
+                "it matches what was requested before clicking."
             ),
         }
     except Exception as e:

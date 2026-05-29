@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b"
+    ollama_api_key: str = ""
+    ollama_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
     ai_model: str = "gpt-4o"
 
     secret_key: str = "dev-secret-key"

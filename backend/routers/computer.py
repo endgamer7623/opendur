@@ -106,7 +106,7 @@ async def computer_chat(
     print(f"\n  🖥️  [computer.py] /chat | uid={uid[:8]}… | msg={req.message[:60]}")
 
     # ── Fast path: simple deterministic commands bypass the LLM entirely ──────
-    fast = try_fast_path(req.message)
+    fast = await try_fast_path(req.message)
     if fast is not None:
         print(f"  ⚡ [computer.py] Fast-path matched — skipping LLM")
         background_tasks.add_task(_save_message_to_firestore, uid, db, "user", req.message)

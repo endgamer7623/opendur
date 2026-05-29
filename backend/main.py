@@ -32,6 +32,7 @@ from routers.transcribe import router as transcribe_router
 from routers.tts import router as tts_router
 from routers.news import router as news_router
 from routers.insight import router as insight_router
+from routers.spotify_auth import router as spotify_router
 from services.scheduler import create_scheduler
 
 settings = get_settings()
@@ -84,6 +85,7 @@ app.include_router(transcribe_router, prefix=API_PREFIX)
 app.include_router(tts_router, prefix=API_PREFIX)
 app.include_router(news_router, prefix=API_PREFIX)
 app.include_router(insight_router, prefix=API_PREFIX)
+app.include_router(spotify_router, prefix=API_PREFIX)
 
 
 @app.get("/")

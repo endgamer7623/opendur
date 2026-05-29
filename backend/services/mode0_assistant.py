@@ -22,8 +22,9 @@ from services.computer_service import (
     open_url, download_file,
     list_files, read_file, create_file, delete_path, move_path, copy_path,
     schedule_reminder, list_reminders, cancel_reminder,
-    play_on_spotify, open_movie,
+    play_on_spotify, open_movie, vision_click,
 )
+from services.spotify_api_service import play_spotify_api
 
 # ── IP-based device location (cached after first successful fetch) ─────────────
 
@@ -251,22 +252,53 @@ COMPUTER_TOOLS = [
         "description": "Cancel a pending reminder by its ID.",
         "input_schema": {"type": "object", "properties": {"reminder_id": {"type": "string"}}, "required": ["reminder_id"]},
     },
-    # ── Music ──
+    # ── Vision click ──
     {
-        "name": "play_on_spotify",
+        "name": "vision_click",
         "description": (
-            "Open Spotify with search results for a song, artist, album, or playlist. "
-            "After calling this tool you MUST call capture_screen and then "
-            "double-click (clicks=2) the first track title in the 'Songs' section "
-            "to actually start playback. Never ask the user which app to use."
+            "Click a UI element by visual description — more accurate than raw coordinates. "
+            "Captures the screen, uses a vision model to locate the element, then clicks it. "
+            "Use for buttons, song tiles, album art, and small targets. "
+            "Examples: 'the large round green Play button in the top-right of the top result card', "
+            "'the album art to the left of the first song row in the Songs section'."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Song title, artist name, album, or playlist to search for",
-                },
+                "description": {"type": "string", "description": "Natural-language description of what to click"},
+            },
+            "required": ["description"],
+        },
+    },
+    # ── Music ──
+    {
+        "name": "spotify_play",
+        "description": (
+            "Play a song, artist, album, or playlist via the Spotify Web API — instant and reliable. "
+            "ALWAYS try this FIRST. Pass the query EXACTLY as the user said (after STT correction) — "
+            "do NOT add 'by [Artist]' unless the user explicitly named the artist. "
+            "If it returns an error, fall back to play_on_spotify."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Song title, artist, album, or playlist"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "play_on_spotify",
+        "description": (
+            "FALLBACK: Open Spotify with search results (GUI). "
+            "Use only if spotify_play fails. After calling, use vision_click with "
+            "'the large round green Play button in the top-right of the top result card'. "
+            "If that result is a Playlist/Album, click the first individual Song row instead."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Song title, artist name, album, or playlist"},
             },
             "required": ["query"],
         },
@@ -308,14 +340,21 @@ RULES:
 - Respond briefly: state what you did, then the result — under 80 words.
 - If a command fails, say so clearly and suggest an alternative.
 
+STT CORRECTION — CRITICAL:
+The input comes from speech-to-text and may contain homophone errors. Silently resolve them:
+  "Central Sea" → Central Cee  |  "The Weakened" / "The Weekend" → The Weeknd
+  "lill baby" → Lil Baby  |  "Travis Cock" → Travis Scott  |  "Kendrick Lama" → Kendrick Lamar
+Never tell the user you corrected — just use the correct name.
+
 MUSIC:
-- Use play_on_spotify ONLY when the user explicitly says "play", "listen to", "put on", "queue", or names a song/artist/album/playlist they want to hear.
-- If the command is ambiguous or not clearly about music, do NOT use play_on_spotify — treat it as a regular command.
-- After play_on_spotify, IMMEDIATELY call capture_screen.
-- In the screenshot there is a "Top result" card on the LEFT and a "Songs" list on the RIGHT.
-- IGNORE the Top result card. In the "Songs" list, find the FIRST track row.
-- Double-click (mouse_click with clicks=2) anywhere on that first track row — NOT on the Top result card.
-- Never ask which app to use. Spotify is always the default. Do not mention it unless asked.
+- ALWAYS call spotify_play FIRST for any music request.
+- QUERY RULE: pass the song/artist name EXACTLY as the user said (after STT correction).
+  Do NOT add "by [Artist]" unless the user explicitly named the artist.
+  Example: "Play Day in the Life" → query="Day in the Life" (NOT "Day in the Life by The Beatles").
+- If spotify_play returns an error, fall back to play_on_spotify.
+- For play_on_spotify: use vision_click with "the large round green Play button in the top-right of the top result card".
+  If the top result is a Playlist or Album, use vision_click on "the album art to the left of the first song row in the Songs section".
+- Never ask which app to use. Spotify is always the default.
 
 MOVIES & TV SHOWS:
 - For ANY movie or TV show request, ALWAYS use open_movie first (tries Netflix).
@@ -399,7 +438,14 @@ def _dispatch_tool(tool_name: str, tool_input: dict) -> Any:
         case "schedule_reminder":  return schedule_reminder(i.get("text", ""), float(i.get("delay_minutes", 5)))
         case "list_reminders":     return list_reminders()
         case "cancel_reminder":    return cancel_reminder(i.get("reminder_id", ""))
+        # Vision
+        case "vision_click":       return vision_click(i.get("description", ""))
         # Music & media
+        case "spotify_play":
+            try:
+                return asyncio.run(play_spotify_api(i.get("query", "")))
+            except Exception as e:
+                return {"error": str(e)}
         case "play_on_spotify":    return play_on_spotify(i.get("query", ""))
         case "open_movie":         return open_movie(i.get("title", ""))
         case _:                    return {"error": f"Unknown tool: {tool_name}"}
@@ -428,19 +474,88 @@ def _build_tool_result_content(tool_name: str, result: Any) -> list[dict]:
         return [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
 
 
+async def _claude_loop(
+    system_prompt: str,
+    messages: list[dict],
+) -> tuple[str, list[dict]]:
+    """Full Claude tool-use loop (max 12 iterations, 30 s per API call)."""
+    import anthropic
+    settings = get_settings()
+    client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+    current_messages = list(messages)
+    executed_actions: list[dict] = []
+    response = None
+
+    for iteration in range(12):
+        print(f"  🟣 [Claude] Iteration {iteration + 1}/12")
+        t0 = time.perf_counter()
+
+        response = await asyncio.wait_for(
+            client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=1500,
+                system=system_prompt,
+                messages=current_messages,
+                tools=COMPUTER_TOOLS,
+            ),
+            timeout=30.0,
+        )
+        elapsed = time.perf_counter() - t0
+        print(f"  🟣 [Claude] stop_reason={response.stop_reason} | {elapsed:.2f}s")
+
+        if response.stop_reason == "end_turn":
+            reply = " ".join(b.text for b in response.content if getattr(b, "text", None)).strip()
+            print(f"  ✅ [Claude] Done — {len(reply)} chars, {len(executed_actions)} tool(s)")
+            return reply, executed_actions
+
+        if response.stop_reason == "tool_use":
+            current_messages.append({"role": "assistant", "content": response.content})
+            tool_blocks = [b for b in response.content if hasattr(b, "type") and b.type == "tool_use"]
+            names = [b.name for b in tool_blocks]
+            inputs = [b.input or {} for b in tool_blocks]
+            print(f"  🔧 [Claude] Parallel tool calls: {names}")
+
+            loop = asyncio.get_running_loop()
+            results = await asyncio.gather(
+                *[loop.run_in_executor(None, _dispatch_tool, n, inp) for n, inp in zip(names, inputs)],
+                return_exceptions=True,
+            )
+
+            tool_results = []
+            for block, result in zip(tool_blocks, results):
+                if isinstance(result, Exception):
+                    result = {"error": str(result)}
+                executed_actions.append({
+                    "tool": block.name,
+                    "input": block.input or {},
+                    "result": result if not isinstance(result, str) else {"data": result[:200]},
+                })
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": block.id,
+                    "content": _build_tool_result_content(block.name, result),
+                })
+            current_messages.append({"role": "user", "content": tool_results})
+        else:
+            break
+
+    if response:
+        parts = [b.text for b in response.content if getattr(b, "text", None)]
+        return " ".join(parts).strip(), executed_actions
+    return "I completed the task.", executed_actions
+
+
 async def call_mode0_llm(
     messages: list[dict],
     recent_commands: list[dict] | None = None,
 ) -> tuple[str, list[dict]]:
-    """Run the Mode 0 tool-use loop (max 8 iterations).
+    """Run the Mode 0 tool-use loop.
 
-    Returns:
-        (reply_text, executed_actions)
-        executed_actions: list of {"tool": str, "input": dict, "result": Any}
+    Claude and Groq/Ollama start simultaneously. Whoever completes their full
+    tool-use loop first wins; the other is cancelled.
     """
     settings = get_settings()
     recent_commands = recent_commands or []
-    executed_actions: list[dict] = []
 
     recent_section = _format_recent_section(recent_commands)
     location = await _get_device_location()
@@ -454,129 +569,66 @@ async def call_mode0_llm(
         location_line=location_line,
     ).strip()
 
-    # Slim tool set for Ollama — removes rarely-used tools so the prompt fits in
-    # Ollama's context window and processes faster on CPU.
     _OLLAMA_CORE_TOOLS = {
         "launch_app", "capture_screen", "get_system_info",
         "mouse_click", "mouse_move", "type_text", "key_press", "mouse_scroll",
-        "open_url", "play_on_spotify", "open_movie",
+        "open_url", "play_on_spotify", "spotify_play", "vision_click", "open_movie",
         "set_volume", "set_mute", "set_brightness",
         "focus_window", "close_window",
     }
     ollama_tools = [t for t in COMPUTER_TOOLS if t.get("name") in _OLLAMA_CORE_TOOLS]
 
-    print(f"  🤖 [Mode0AI] Starting tool-use loop | {len(messages)} message(s)")
+    from services.ollama_service import _is_available, call_ollama_mode0
+    has_claude = bool(settings.anthropic_api_key)
+    has_ollama = _is_available()
 
-    if not settings.anthropic_api_key:
-        print("  ⚠️  [Mode0AI] No ANTHROPIC_API_KEY — falling back to plain LLM")
+    print(f"  🤖 [Mode0AI] Starting | claude={'yes' if has_claude else 'no'} ollama={'yes' if has_ollama else 'no'} | {len(messages)} msg(s)")
+
+    if not has_claude and not has_ollama:
         from services.dur_assistant import call_llm
         reply, _ = await call_llm(system_prompt, messages)
         return reply, []
 
-    try:
-        import anthropic
+    tasks: list[asyncio.Task] = []
+    claude_task: asyncio.Task | None = None
+    ollama_task: asyncio.Task | None = None
 
-        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-        current_messages = list(messages)
+    if has_claude:
+        claude_task = asyncio.create_task(_claude_loop(system_prompt, messages))
+        tasks.append(claude_task)
 
-        for iteration in range(12):
-            print(f"  🤖 [Mode0AI] Iteration {iteration + 1}/8")
-            t0 = time.perf_counter()
-
-            response = await client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=1500,
-                system=system_prompt,
-                messages=current_messages,
-                tools=COMPUTER_TOOLS,
+    if has_ollama:
+        ollama_task = asyncio.create_task(
+            asyncio.wait_for(
+                call_ollama_mode0(system_prompt, messages, ollama_tools, _dispatch_tool),
+                timeout=30.0,
             )
+        )
+        tasks.append(ollama_task)
 
-            elapsed = time.perf_counter() - t0
-            print(f"  🤖 [Mode0AI] stop_reason={response.stop_reason} | {elapsed:.2f}s")
-
-            if response.stop_reason == "end_turn":
-                reply_parts = [
-                    b.text for b in response.content
-                    if getattr(b, "text", None) is not None
-                ]
-                reply = " ".join(reply_parts).strip()
-                print(f"  ✅ [Mode0AI] Final reply ({len(reply)} chars), {len(executed_actions)} tool(s) used")
-                return reply, executed_actions
-
-            if response.stop_reason == "tool_use":
-                # Append assistant's tool-use response to history
-                current_messages.append({"role": "assistant", "content": response.content})
-
-                # Collect all tool-use blocks then execute them in parallel.
-                # Independent tasks (play music + open app + web search) run
-                # concurrently; the results are assembled in the original order.
-                tool_blocks = [
-                    b for b in response.content
-                    if hasattr(b, "type") and b.type == "tool_use"
-                ]
-                names = [b.name for b in tool_blocks]
-                inputs = [b.input or {} for b in tool_blocks]
-                print(f"  🔧 [Mode0AI] Parallel tool calls: {names}")
-
-                loop = asyncio.get_event_loop()
-                results = await asyncio.gather(
-                    *[
-                        loop.run_in_executor(None, _dispatch_tool, n, inp)
-                        for n, inp in zip(names, inputs)
-                    ],
-                    return_exceptions=True,
-                )
-
-                tool_results = []
-                for block, result in zip(tool_blocks, results):
-                    if isinstance(result, Exception):
-                        result = {"error": str(result)}
-                    executed_actions.append({
-                        "tool": block.name,
-                        "input": block.input or {},
-                        "result": result if not isinstance(result, str) else {"data": result[:200]},
-                    })
-                    content_blocks = _build_tool_result_content(block.name, result)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": content_blocks,
-                    })
-
-                current_messages.append({"role": "user", "content": tool_results})
-            else:
-                # max_tokens or other stop reason
-                break
-
-        # Extract any text from final response
-        if response:
-            parts = [b.text for b in response.content if getattr(b, "text", None)]
-            return " ".join(parts).strip(), executed_actions
-
-        return "I completed the task.", executed_actions
-
-    except Exception as e:
-        print(f"  ❌ [Mode0AI] Claude tool-use loop failed: {e}")
-
-        # ── Fallback: Ollama (local) — slim tools, 45-second hard timeout ─────
-        from services.ollama_service import _is_available, call_ollama_mode0
-        if _is_available():
+    pending: set[asyncio.Task] = set(tasks)
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            provider = "claude" if t is claude_task else "ollama"
             try:
-                reply, actions = await asyncio.wait_for(
-                    call_ollama_mode0(system_prompt, messages, ollama_tools, _dispatch_tool),
-                    timeout=25.0,
-                )
-                return reply, executed_actions + actions
-            except asyncio.TimeoutError:
-                print("  ⏱️ [Ollama] Mode0 timed out after 25s — falling back to plain LLM")
-            except Exception as e2:
-                print(f"  ❌ [Ollama] Mode0 also failed: {e2}")
+                reply, actions = t.result()
+                for rem in pending:
+                    rem.cancel()
+                    try:
+                        await rem
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                print(f"  ✅ [Mode0AI] Winner: {provider} — {len(reply)} chars, {len(actions)} tool(s)")
+                return reply, actions
+            except Exception as e:
+                print(f"  ❌ [Mode0AI] {provider} failed: {e}")
 
-        # ── Last resort: plain text response ──────────────────────────────────
-        from services.dur_assistant import call_llm
-        try:
-            reply, _ = await call_llm(system_prompt, messages)
-            return reply, executed_actions
-        except Exception as e3:
-            print(f"  ❌ [Mode0AI] All LLMs failed: {e3}")
-            return "I'm having trouble connecting right now. Please try again.", executed_actions
+    # Last resort: plain text
+    from services.dur_assistant import call_llm
+    try:
+        reply, _ = await call_llm(system_prompt, messages)
+        return reply, []
+    except Exception as e:
+        print(f"  ❌ [Mode0AI] All LLMs failed: {e}")
+        return "I'm having trouble connecting right now. Please try again.", []

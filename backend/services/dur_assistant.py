@@ -4,6 +4,7 @@ Builds context-aware prompts and calls the configured LLM.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -416,76 +417,206 @@ LIVE EXCHANGE RATES  (updated: {er.get('updated_utc', 'N/A')})
     )
 
 
+# ── Judge configuration ────────────────────────────────────────────────────────
+# True  → all providers race in parallel; strongest cloud model judges/synthesises.
+# False → pure race, first finisher wins.
+ENABLE_JUDGE: bool = True
+JUDGE_MIN_CANDIDATES: int = 2  # minimum cloud responses needed before judging
+
+
+async def _judge_candidates(
+    system_prompt: str,
+    messages: list[dict],
+    candidates: list[dict],
+    judge_provider: str,
+    settings,
+) -> str:
+    """Single-pass judge: pick or synthesise the best answer from all candidates."""
+    candidate_block = "\n\n".join(
+        f"[{chr(65 + i)}] {c['provider']}:\n{c['text']}"
+        for i, c in enumerate(candidates)
+    )
+    judge_msg = (
+        f"Here are {len(candidates)} candidate responses to the user's latest message:\n\n"
+        f"{candidate_block}\n\n"
+        "Pick the single best response or synthesise the strongest elements into one final answer. "
+        "Return ONLY the final answer text — no preamble or meta-commentary."
+    )
+    judge_messages = [*messages[:-1], {"role": "user", "content": judge_msg}]
+
+    if judge_provider == "Claude":
+        import anthropic
+        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+        response = await asyncio.wait_for(
+            client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=1500,
+                system=system_prompt,
+                messages=judge_messages,
+            ),
+            timeout=30.0,
+        )
+        return response.content[0].text
+
+    if judge_provider == "OpenAI":
+        from openai import AsyncOpenAI
+        client = AsyncOpenAI(api_key=settings.openai_api_key)
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
+                model="gpt-4o",
+                messages=[{"role": "system", "content": system_prompt}, *judge_messages],
+                temperature=0.3,
+                max_tokens=1500,
+            ),
+            timeout=30.0,
+        )
+        return response.choices[0].message.content or ""
+
+    raise ValueError(f"Unsupported judge provider: {judge_provider}")
+
+
 async def call_llm(
     system_prompt: str,
     messages: list[dict[str, str]],
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Call the configured LLM and return (reply_text, actions_list)."""
-    settings = get_settings()
-    reply_text = ""
+    """Race all available LLMs in parallel and return the best answer.
 
+    Judge path (ENABLE_JUDGE=True, default):
+      All providers start simultaneously. Once ≥ JUDGE_MIN_CANDIDATES cloud
+      responses land the strongest cloud model judges/synthesises the final answer.
+      If only Groq/Ollama survives (cloud APIs down) it returns directly.
+
+    Race path (ENABLE_JUDGE=False):
+      First finisher wins, rest are cancelled.
+    """
+    settings = get_settings()
     print(f"\n  🤖 [call_llm] {len(messages)} message(s) — system prompt {len(system_prompt):,} chars")
 
-    # ── Primary: Anthropic (Claude) ────────────────────────────────────────────
-    if settings.anthropic_api_key:
-        print(f"  🟣 [Claude] Calling claude-sonnet-4-6…")
+    async def _try_claude() -> str:
+        import anthropic
+        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
         t0 = time.perf_counter()
-        try:
-            import anthropic
-            client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-            response = await client.messages.create(
+        print("  🟣 [Claude] Starting…")
+        response = await asyncio.wait_for(
+            client.messages.create(
                 model="claude-sonnet-4-6",
                 max_tokens=1500,
                 system=system_prompt,
                 messages=messages,
-            )
-            elapsed = time.perf_counter() - t0
-            reply_text = response.content[0].text
-            print(f"  ✅ [Claude] {elapsed:.2f}s  in={response.usage.input_tokens} out={response.usage.output_tokens}")
-            actions = _parse_actions(reply_text)
-            return reply_text, actions
-        except Exception as e:
-            print(f"  ❌ [Claude] Failed after {time.perf_counter()-t0:.2f}s — {e}")
-    else:
-        print(f"  ⏭️  No ANTHROPIC_API_KEY — skipping Claude")
+            ),
+            timeout=30.0,
+        )
+        elapsed = time.perf_counter() - t0
+        text = response.content[0].text
+        print(f"  ✅ [Claude] {elapsed:.2f}s  in={response.usage.input_tokens} out={response.usage.output_tokens}")
+        return text
 
-    # ── Fallback: OpenAI ───────────────────────────────────────────────────────
-    if settings.openai_api_key:
-        print(f"  🟢 [OpenAI] Calling gpt-4o…")
+    async def _try_openai() -> str:
+        from openai import AsyncOpenAI
+        client = AsyncOpenAI(api_key=settings.openai_api_key)
         t0 = time.perf_counter()
-        try:
-            from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=settings.openai_api_key)
-            response = await client.chat.completions.create(
+        print("  🟢 [OpenAI] Starting…")
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
                 model="gpt-4o",
                 messages=[{"role": "system", "content": system_prompt}, *messages],
                 temperature=0.4,
                 max_tokens=1500,
-            )
-            elapsed = time.perf_counter() - t0
-            reply_text = response.choices[0].message.content or ""
-            print(f"  ✅ [OpenAI] {elapsed:.2f}s")
-            actions = _parse_actions(reply_text)
-            return reply_text, actions
-        except Exception as e:
-            print(f"  ❌ [OpenAI] Failed after {time.perf_counter()-t0:.2f}s — {e}")
-    else:
-        print(f"  ⏭️  No OPENAI_API_KEY — skipping OpenAI")
+            ),
+            timeout=30.0,
+        )
+        elapsed = time.perf_counter() - t0
+        text = response.choices[0].message.content or ""
+        print(f"  ✅ [OpenAI] {elapsed:.2f}s")
+        return text
 
-    # ── Fallback: Ollama (local) ───────────────────────────────────────────────
-    from services.ollama_service import _is_available, call_ollama_chat
-    if _is_available():
-        print(f"  🦙 [Ollama] Trying local fallback…")
+    async def _try_ollama() -> str:
+        from services.ollama_service import call_ollama_chat
         t0 = time.perf_counter()
-        try:
-            reply_text = await call_ollama_chat(system_prompt, messages)
-            actions = _parse_actions(reply_text)
-            return reply_text, actions
-        except Exception as e:
-            print(f"  ❌ [Ollama] Failed after {time.perf_counter()-t0:.2f}s — {e}")
+        print("  🦙 [Ollama] Starting…")
+        text = await call_ollama_chat(system_prompt, messages, timeout=30.0)
+        elapsed = time.perf_counter() - t0
+        print(f"  ✅ [Ollama] {elapsed:.2f}s")
+        return text
 
-    print(f"  💀 No LLM available")
-    return "I'm having trouble connecting right now. Please try again in a moment.", []
+    task_map: dict[asyncio.Task, str] = {}
+    if settings.anthropic_api_key:
+        task_map[asyncio.create_task(_try_claude())] = "Claude"
+    if settings.openai_api_key:
+        task_map[asyncio.create_task(_try_openai())] = "OpenAI"
+    from services.ollama_service import _is_available
+    if _is_available():
+        task_map[asyncio.create_task(_try_ollama())] = "Ollama"
+
+    if not task_map:
+        print("  💀 No LLM available")
+        return "I'm having trouble connecting right now. Please try again in a moment.", []
+
+    if ENABLE_JUDGE:
+        candidates: list[dict] = []
+        pending: set[asyncio.Task] = set(task_map.keys())
+
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                provider = task_map[task]
+                try:
+                    text = task.result()
+                    candidates.append({"provider": provider, "text": text})
+                    print(f"  📥 [call_llm] Candidate collected: {provider} ({len(text)} chars)")
+                except Exception as e:
+                    print(f"  ❌ [{provider}] Failed — {e}")
+
+            cloud_so_far = [c for c in candidates if c["provider"] != "Ollama"]
+            if len(cloud_so_far) >= JUDGE_MIN_CANDIDATES:
+                for t in pending:
+                    t.cancel()
+                    try:
+                        await t
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                pending.clear()
+                break
+
+        if not candidates:
+            print("  💀 All LLMs failed")
+            return "I'm having trouble connecting right now. Please try again in a moment.", []
+
+        cloud_candidates = [c for c in candidates if c["provider"] != "Ollama"]
+        survivors_str = ", ".join(c["provider"] for c in candidates)
+
+        if len(candidates) < JUDGE_MIN_CANDIDATES or not cloud_candidates:
+            winner = candidates[0]
+            print(f"  🏆 [call_llm] Direct return — judge skipped (survivors: {survivors_str})")
+            return winner["text"], _parse_actions(winner["text"])
+
+        judge_provider = "Claude" if any(c["provider"] == "Claude" for c in candidates) else "OpenAI"
+        print(f"  ⚖️  [call_llm] Judge: {judge_provider} evaluating {len(candidates)} candidates ({survivors_str})")
+        try:
+            judged = await _judge_candidates(system_prompt, messages, candidates, judge_provider, settings)
+            return judged, _parse_actions(judged)
+        except Exception as e:
+            print(f"  ⚠️  [call_llm] Judge failed ({e}) — returning best candidate directly")
+            winner = next((c for c in candidates if c["provider"] == judge_provider), candidates[0])
+            return winner["text"], _parse_actions(winner["text"])
+
+    else:
+        # Pure race — first finisher wins
+        pending = set(task_map.keys())
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                provider = task_map[task]
+                try:
+                    text = task.result()
+                    for t in pending:
+                        t.cancel()
+                    print(f"  🏆 [call_llm] Winner: {provider}")
+                    return text, _parse_actions(text)
+                except Exception as e:
+                    print(f"  ❌ [{provider}] Failed — {e}")
+        print("  💀 All LLMs failed")
+        return "I'm having trouble connecting right now. Please try again in a moment.", []
 
 
 async def call_trading_llm(system: str, messages: list[dict]) -> str:

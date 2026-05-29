@@ -28,7 +28,7 @@ async def elevenlabs_speak(text: str) -> bytes:
     print(f"  🔊 [ElevenLabs] TTS '{text[:60]}{'…' if len(text) > 60 else ''}'")
 
     def _sync_convert() -> bytes:
-        from elevenlabs import ElevenLabs
+        from elevenlabs.client import ElevenLabs
         client = ElevenLabs(api_key=key)
         chunks: list[bytes] = []
         for chunk in client.text_to_speech.convert(

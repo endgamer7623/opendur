@@ -22,9 +22,12 @@ def _client():
     from openai import AsyncOpenAI
     from core.config import get_settings
     s = get_settings()
+    base = s.ollama_base_url.rstrip('/')
+    if not base.endswith('/v1'):
+        base = f"{base}/v1"
     return AsyncOpenAI(
-        base_url=f"{s.ollama_base_url.rstrip('/')}/v1",
-        api_key="ollama",  # required by the SDK; Ollama ignores it
+        base_url=base,
+        api_key=s.ollama_api_key or "ollama",
     )
 
 

@@ -74,7 +74,7 @@ async def villain_quote() -> dict:
                 f"Give one inspiring quote from a villain or antihero for {today_str}. "
                 "Be creative and varied — draw from movies, TV, history, games. Avoid Thanos and Darth Vader."
             )}]
-            reply = await call_ollama_chat(system, msgs)
+            reply = await call_ollama_chat(system, msgs, timeout=90.0)
             m = re.search(r'\{[^}]+\}', reply, re.DOTALL)
             if m:
                 data = json.loads(m.group())

@@ -1,201 +1,468 @@
-# OpenDur — Your money. Your future. On autopilot.
+# OpenDur
 
-OpenDur is an AI-powered personal finance and desktop assistant built for Windows (primary) and Android/iOS. It lives as a compact always-on-top sidebar on your desktop and combines a full financial management suite with a voice-driven computer control layer.
+> **Your money. Your future. On autopilot.**
+
+OpenDur is a Windows-first personal finance OS with an always-on-top sidebar, a voice-controlled AI computer assistant (DUR), financial tracking across bills, savings, and investments, and a live trading intelligence layer. It runs as a 280×520 frameless overlay anchored to the left edge of the screen.
 
 ---
 
-## What It Does
+## Table of Contents
+
+- [Architecture Overview](#architecture-overview)
+- [Runtime Layers](#runtime-layers)
+- [Flutter App Setup](#flutter-app-setup)
+- [Backend Setup](#backend-setup)
+- [Environment Variables](#environment-variables)
+- [Spotify Integration](#spotify-integration)
+- [Features](#features)
+  - [Sidebar (Unified Screen)](#sidebar-unified-screen)
+  - [Finance Panel](#finance-panel)
+  - [Voice Pipeline](#voice-pipeline)
+  - [DUR AI Assistant (Computer Control)](#dur-ai-assistant-computer-control)
+  - [DUR Financial Assistant](#dur-financial-assistant)
+  - [Trading Intelligence](#trading-intelligence)
+- [LLM Provider System](#llm-provider-system)
+- [API Reference](#api-reference)
+- [Firestore Data Model](#firestore-data-model)
+- [Window Lifecycle](#window-lifecycle)
+- [Code Generation](#code-generation)
+- [Key Conventions](#key-conventions)
+
+---
+
+## Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  Flutter App  (Windows, Android, iOS)                   │
+│  ┌────────────────────┐  ┌──────────────────────────┐  │
+│  │  UnifiedScreen     │  │  FinancePanelOverlay      │  │
+│  │  280×520 sidebar   │  │  390×844, 6-tab shell     │  │
+│  └────────────────────┘  └──────────────────────────┘  │
+│         │  Firebase SDK (real-time Firestore)            │
+│         │  Dio HTTP → Bearer JWT                         │
+└─────────┼───────────────────────────────────────────────┘
+          │
+┌─────────▼───────────────────────────────────────────────┐
+│  FastAPI Backend  (Python 3.12, port 8000)               │
+│  /api/v1/{auth, bills, savings, investments, income,     │
+│           allocation, assistant, trading, computer,      │
+│           transcribe, tts, news, rates, insight,         │
+│           spotify}                                       │
+│                                                          │
+│  LLM race: Claude ──┬── OpenAI ──┬── Groq               │
+│  Judge synthesises  └────────────┘  (parallel start)    │
+│                                                          │
+│  firebase-admin SDK → Firestore writes                   │
+└─────────────────────────────────────────────────────────┘
+          │
+┌─────────▼───────────────────────────────────────────────┐
+│  Google Firebase                                         │
+│  Firestore (real-time DB)  ·  Auth  ·  FCM (push)       │
+└─────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Runtime Layers
+
+| Layer | Stack |
+|-------|-------|
+| Flutter app | Dart 3 / Flutter 3.11+ / Riverpod 2 |
+| FastAPI backend | Python 3.12 / FastAPI 0.111 / Pydantic v2 |
+| Google Firebase | Firestore + Auth + FCM |
+
+---
+
+## Flutter App Setup
+
+### Prerequisites
+
+- Flutter SDK ≥ 3.11.5 / Dart SDK ≥ 3.0
+- **Windows:** Visual Studio Build Tools with C++ workload (`webview_windows`, `window_manager`, `record` are C++ plugins)
+- Firebase project with `google-services.json` (Android) and `GoogleService-Info.plist` (iOS)
+
+### Install and run
+
+```bash
+# Install dependencies
+flutter pub get
+
+# Generate Freezed models, Riverpod providers, JSON serializers
+flutter pub run build_runner build --delete-conflicting-outputs
+
+# Windows — COLD BUILD required on first run or after any C++ plugin change
+flutter clean && flutter run -d windows
+
+# Windows — hot restart after first successful cold build (no native changes)
+flutter run -d windows
+
+# Android emulator
+flutter run -d emulator-5554
+
+# Physical device with a custom backend URL
+flutter run --dart-define=API_BASE_URL=http://192.168.x.x:8000/api/v1
+```
+
+> **Cold build requirement:** `webview_windows`, `window_manager`, `record`, and the custom `opendur/window_layer` MethodChannel are all C++ plugins. Any change to `.cpp`/`.h` files in `windows/runner/` requires `flutter clean && flutter run`. Hot restart is safe after the first build.
+
+### Key dependencies
+
+| Package | Purpose |
+|---------|---------|
+| `flutter_riverpod` + `riverpod_annotation` | State management |
+| `dio` | HTTP client with Bearer JWT auth |
+| `firebase_core/auth/firestore/messaging` | Firebase SDK |
+| `go_router` | Shell route navigation (finance panel tabs) |
+| `freezed` + `json_serializable` | Immutable models + JSON serialization |
+| `flutter_screenutil` | Responsive sizing (design size 280×520) |
+| `window_manager` | Frameless, always-on-top, resizable window |
+| `webview_windows` / `webview_flutter` | TradingView candlestick chart embed |
+| `record` | WASAPI mic capture for Whisper STT |
+| `lottie` | Google Pixel Weather Lottie animations |
+| `fl_chart` | Finance charts |
+| `syncfusion_flutter_pdf` | Bank statement PDF text extraction |
+| `audioplayers` | WAV playback for TTS responses |
+
+---
+
+## Backend Setup
+
+### Prerequisites
+
+- Python 3.12
+- Firebase service account key → place at `backend/serviceAccountKey.json`
+- Playwright browser: `playwright install chromium` (for web automation tools)
+
+### Install and run
+
+```bash
+cd backend
+python -m venv .venv
+
+# Windows
+.venv\Scripts\Activate.ps1
+# macOS / Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+playwright install chromium
+
+# Start with hot reload
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+
+# Swagger UI
+http://localhost:8000/docs
+```
+
+### Key dependencies
+
+| Package | Purpose |
+|---------|---------|
+| `fastapi` + `uvicorn` | ASGI HTTP server |
+| `firebase-admin` | Firestore writes + FCM push |
+| `anthropic` | Claude Sonnet 4.6 — primary LLM |
+| `openai` | GPT-4o fallback + Groq/Ollama OpenAI-compat client |
+| `google-genai` | Gemini 1.5 Flash STT (primary transcription) |
+| `faster-whisper` | Local Whisper STT fallback |
+| `elevenlabs` | TTS voice synthesis |
+| `playwright` | Browser automation for computer control |
+| `mss` + `Pillow` | Screen capture |
+| `pyautogui` | Mouse / keyboard automation |
+| `pycaw` | Windows system audio volume |
+| `screen-brightness-control` | Display brightness |
+| `PyGetWindow` | Window focus/minimize/maximize |
+| `apscheduler` | Background scheduled jobs |
+
+---
+
+## Environment Variables
+
+Create `backend/.env`:
+
+```env
+# Firebase
+FIREBASE_PROJECT_ID=your-project-id
+FIREBASE_SERVICE_ACCOUNT_KEY=./serviceAccountKey.json
+
+# LLM providers — all three race in parallel; judge synthesises best answer
+ANTHROPIC_API_KEY=sk-ant-...          # Claude Sonnet 4.6 (primary)
+OPENAI_API_KEY=sk-proj-...            # GPT-4o (secondary)
+AI_MODEL=gpt-4o
+
+# Groq — llama-3.3-70b via OpenAI-compatible endpoint (tertiary / fallback)
+OLLAMA_BASE_URL=https://api.groq.com/openai/v1
+OLLAMA_MODEL=llama-3.3-70b-versatile
+OLLAMA_API_KEY=gsk_...
+
+# Vision model for vision_click when Claude has no credits
+OLLAMA_VISION_MODEL=meta-llama/llama-4-scout-17b-16e-instruct
+
+# Speech-to-text
+GEMINI_API_KEY=AIza...                # Gemini 1.5 Flash STT (primary)
+ELEVENLABS_API_KEY=sk_...             # ElevenLabs TTS
+
+# Spotify Web API (one-time OAuth setup, then auto-refresh)
+SPOTIFY_CLIENT_ID=...
+SPOTIFY_CLIENT_SECRET=...
+
+# App
+SECRET_KEY=replace-with-secure-random-string
+ENVIRONMENT=development
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8080
+```
+
+> **Local Ollama** (optional): Set `OLLAMA_BASE_URL=http://localhost:11434` and `OLLAMA_MODEL=qwen2.5:7b`. Leave `OLLAMA_API_KEY` blank — it defaults to the string `"ollama"` which local Ollama ignores.
+
+---
+
+## Spotify Integration
+
+DUR uses the **Spotify Web API** for instant, reliable music playback.
+
+### One-time OAuth setup
+
+1. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), register this Redirect URI:
+   ```
+   http://127.0.0.1:8000/api/v1/spotify/auth
+   ```
+2. With the backend running, open in a browser:
+   ```
+   http://localhost:8000/api/v1/spotify/auth
+   ```
+3. Approve the Spotify permission dialog. Tokens save to `backend/.spotify_token.json` and auto-refresh on every subsequent call.
+
+### Music command flow
+
+```
+Voice: "Play Day in the Life by Central Cee"
+    ↓
+fast_path_service — detects "play X" pattern, applies STT corrections
+    ↓
+spotify_api_service.play_spotify_api("Day in the Life by Central Cee")
+    ↓
+Spotify search with field filters:
+  track:"Day in the Life" artist:"Central Cee"
+    ↓
+PUT /me/player/play → instant playback on active device
+    ↓  (if no active device found)
+Auto-launch spotify.exe, wait 4 s, retry device check
+    ↓  (if Spotify API fails entirely)
+LLM falls back to play_on_spotify() + vision_click GUI automation
+```
+
+### Supported Spotify fast-path commands (no LLM required)
+
+| Command | Action |
+|---------|--------|
+| `play [song / artist / album]` | Search and play via API |
+| `pause` / `stop music` | `PUT /me/player/pause` |
+| `resume` / `unpause` | `PUT /me/player/play` |
+| `next` / `skip` | `POST /me/player/next` |
+| `previous` / `go back` | `POST /me/player/previous` |
+
+---
+
+## Features
 
 ### Sidebar (Unified Screen)
 
-The app runs as a **280×520 always-on-top sidebar** anchored to the left edge of the screen. It never interferes with other windows because it uses no click-through trickery — it is a compact, always-visible panel.
+The app runs as a **280×520 always-on-top frameless window** pinned to `x=0, y=180` on the left edge. Layout top to bottom:
 
-```
-┌────────────────────────────┐  ← 280px wide
-│  ● DUR  ∿∿∿               │  ← ArchWidget — voice pill, continuous WASAPI listen
-│                            │
-│  ☁ 24°C  Partly Cloudy    │  ← WeatherWidget — live wttr.in + Lottie animation
-│    Feels 22°C · 71%       │
-│                            │
-│  ╔══════════════════════╗  │  ← UnifiedSearchBar — text → DUR AI
-│  ║  Ask DUR…            ║  │
-│  ╚══════════════════════╝  │
-│                            │
-│  ┌──────────────────────┐  │  ← "Open Finances" button
-│  │  💼 Open Finances  ↑ │  │
-│  └──────────────────────┘  │
-│                            │
-│  ┌──────────────────────┐  │  ← SlideshowWidget (auto-rotates)
-│  │  LIVE RATES          │  │     • Exchange rates (10s)
-│  │  EUR/USD  1.0823     │  │     • Villain quote (10s)
-│  │  USD/UGX  3,720      │  │     • 4 news slides × 3 shows (10s each)
-│  └──────────────────────┘  │     • AI orb with hints (60s)
-│  ● ● — — — ○ ○            │
-│                            │
-│  Thursday                  │  ← TimeDateWidget — live clock
-│  29 May 2026  14:32        │
-└────────────────────────────┘
-```
+| Widget | Description |
+|--------|-------------|
+| `ArchWidget` | Voice pill — continuous WASAPI mic capture with 8-second watchdog |
+| `WeatherWidget` | `wttr.in` data + Google Pixel Weather Lottie animations |
+| `UnifiedSearchBar` | Text input → DUR AI |
+| Finance button | Opens the 390×844 finance panel overlay |
+| `SlideshowWidget` | Auto-rotating content carousel |
+| `TimeDateWidget` | Live clock |
 
-**Pin button** (top-right) toggles `always-on-top`. Unpinned = other apps can cover it.
+**Slideshow schedule** (7 slides, loops):
+
+| Index | Content | Duration |
+|-------|---------|----------|
+| 0 | Live exchange rates (USD/EUR/JPY → UGX) | 10 s |
+| 1 | Villain quote (Ollama-generated daily, 30-quote fallback) | 10 s |
+| 2–5 | News headlines — 4 slots × 3 items per slot | 10 s each |
+| 6 | Animated orb | 60 s |
+
+News pool: 12 headlines from 7 categories, 15-minute cache. Each slot advances by 4 positions in the pool after 3 shows to keep slots non-overlapping.
 
 ### Finance Panel
 
-Tapping "Open Finances" (or saying a finance command) **expands the window to 390×844** and slides a full finance app up from the bottom. The panel uses the same 6-tab GoRouter shell as the classic Mode 1 design.
+Slides up as a full overlay when triggered by the Finance button or a voice keyword. The window expands from 280×520 to 390×844. Uses a dedicated `wallpaperRouterProvider` GoRouter with its own `GlobalKey<NavigatorState>` to isolate finance navigation from the root navigator.
+
+**Six tabs:**
+
+| Tab | Content |
+|-----|---------|
+| Dashboard | Net worth card, upcoming bills strip, quick stats |
+| Bills | Bill CRUD, pay/unpay toggle, underfunded alerts, auto-pay flag |
+| Savings | Goal-based savings with progress cards and contribution tracking |
+| Investments | Portfolio overview, asset allocation pie chart, ROI tracking |
+| Dur AI | Financial chat — DUR accountant with full Firestore context |
+| Trading | TradingView candlestick charts + trade log + DUR Trading Intelligence |
+
+### Voice Pipeline
 
 ```
-Tabs: Dashboard · Bills · Savings · Investments · Dur AI · Trading
+ArchWidget.initState()
+  └─ VoiceService.listen(onResult, onSoundLevel, onComplete)
+        ├─ WASAPI mic capture (record package)
+        ├─ Silence detection → buffer flush → WAV
+        ├─ POST /api/v1/transcribe/audio (multipart)
+        │     ├─ Primary:  Gemini 1.5 Flash STT
+        │     └─ Fallback: faster-whisper (local CPU)
+        ├─ Finance keyword detected?
+        │     ├─ Yes → financePanelStream.add(true) → open/close panel
+        │     └─ No  → ArchWidget._handleUtterance()
+        │                  └─ ComputerControlService.chat()
+        │                        └─ VoiceService.speak(reply)
+        │                              └─ ElevenLabs TTS → audioplayers playback
+        └─ 8-second watchdog Timer restarts dead sessions automatically
 ```
 
-Close (↓ button, top-right) slides the panel back down and the window shrinks back to 280×520.
+### DUR AI Assistant (Computer Control)
 
-### Voice + AI
+Full Windows machine control via a parallel LLM tool-use race. Claude's 12-iteration loop and Groq's 4-iteration loop start simultaneously; whichever completes first wins.
 
-The **ArchWidget pill** continuously captures audio via WASAPI. Silence detection flushes the buffer → Whisper STT → intent parsing:
+**Tools (30 total):**
 
-- Finance keywords (`"open finances"`, `"show my bills"`) → opens the finance panel
-- Everything else → forwards to DUR AI (Mode 0 computer control)
-- 8-second watchdog automatically restarts dead listening sessions
+| Category | Tools |
+|----------|-------|
+| Apps | `launch_app`, `kill_process` |
+| Screen | `capture_screen`, `vision_click` |
+| Mouse / Keyboard | `mouse_click`, `mouse_move`, `mouse_scroll`, `type_text`, `key_press` |
+| Windows | `list_windows`, `focus_window`, `minimize_window`, `maximize_window`, `close_window`, `resize_window`, `move_window` |
+| Audio | `get_volume`, `set_volume`, `set_mute` |
+| Brightness | `get_brightness`, `set_brightness` |
+| Files | `list_files`, `read_file`, `create_file`, `delete_path`, `move_path`, `copy_path` |
+| Browser (Playwright) | `browser_navigate`, `browser_type`, `browser_click`, `browser_press`, `browser_screenshot`, `browser_run_script`, `browser_close`, `open_url` |
+| Reminders | `schedule_reminder`, `list_reminders`, `cancel_reminder` |
+| Music | `spotify_play`, `play_on_spotify`, `open_movie` |
+| Web search | `web_search` (Anthropic built-in, max 5 uses per call) |
 
-The **search bar** accepts typed commands with the same routing logic.
+**`vision_click`** locates UI elements by natural-language description. It captures the screen, sends it to Claude Haiku (or `OLLAMA_VISION_MODEL` on fallback) to get pixel coordinates, then clicks. Use cases: "the large round green Play button", "the Accept cookies button", "the first song row in the Songs section".
 
-### Financial Management
+**Fast path** — common commands run directly without touching any LLM:
 
-When income is recorded, the allocation engine runs in 8 steps:
+| Voice pattern | Direct action |
+|--------------|---------------|
+| `play [song]` | `spotify_play` API |
+| `pause` / `resume` / `next` / `previous` | Spotify player API |
+| `volume up/down` / `set volume to X%` | `set_volume` |
+| `mute` / `unmute` | `set_mute` |
+| `brightness up/down` / `set brightness to X%` | `set_brightness` |
+| `remind me to X in N minutes` | `schedule_reminder` |
+| `show desktop` / `minimize all` | `minimize_window("all")` |
+| `open [url]` | `open_url` |
 
-1. Score + rank bills by urgency (due date × amount)
-2. Drain the reserve buffer into underfunded bills
-3. Allocate fresh income to remaining bills
-4. Refill reserve (only when all bills are fully covered)
-5. Emergency mode check (emergency fund < 1 month expenses)
-6. Allocate to savings goals (emergency fund first → by priority)
-7. Allocate to investments (by target weight %)
-8. Generate AI narrative explaining every decision
+**STT corrections** applied silently before any action:
 
-**Dur AI** (finance assistant) answers questions about your actual Firestore data — bills, savings, balances, ROI — not generic advice.
+| Heard | Corrected |
+|-------|-----------|
+| Central Sea / Central C | Central Cee |
+| The Weakened / The Weekend | The Weeknd |
+| Travis Cock | Travis Scott |
+| Kendrick Lama | Kendrick Lamar |
+| lill baby | Lil Baby |
+| Juice World / Juice Word | Juice WRLD |
 
-### DUR Trading Intelligence
+**Music query rule:** DUR passes song names exactly as spoken. It never invents an artist name the user did not say — `"Play Day in the Life"` → `query="Day in the Life"`, not `"Day in the Life by The Beatles"`.
 
-`POST /api/v1/trades/intel` — called from the Trading tab.
+**Blocked:** DUR will never interact with, launch, or assist with anything related to Exness, Exness Trader, or any Exness product.
 
-1. Loads last 10 trades, computes P&L and consecutive streaks
-2. Prepends live JST session context (time, open sessions, risk warnings)
-3. Calls Claude with `web_search_20250305` — up to 5 live searches
-4. Returns: **PAIR / DIRECTION / ENTRY / SL / TP / R:R / CONFIDENCE / REASON**
+### DUR Financial Assistant
 
-Built-in risk rules: no trade near high-impact news, R:R ≥ 1:1.5, mandatory SL, 3+ loss streak triggers break recommendation.
+DUR is a strict financial accountant. It:
+
+- Checks live Firestore numbers before any judgement
+- Refuses transfers when bills are overdue or buffer (income − unpaid bills) is insufficient
+- Probes for purpose before approving discretionary spending over 30% of savings
+- Analyses uploaded bank statements — top spending categories, large transactions, recurring subscriptions
+- Stores all amounts in UGX; converts foreign currencies using live exchange rates
+
+**Allocation engine:** Claude generates a structured `AllocationDecision` JSON in `llm_allocation_service.py`. `allocation_engine.py` (pure deterministic function, no Firestore side effects) executes it. The router owns all DB reads before and writes after.
+
+**Proactive insights:** `ProactiveService` triggers at most 3 times per calendar day (minimum 2-hour gap). Each main tab screen calls `ProactiveService().getInsight('screen_name')` in `initState` via `addPostFrameCallback`.
+
+### Trading Intelligence
+
+`POST /api/v1/trades/intel` — Claude with `web_search_20250305` (up to 5 searches, max 6 iterations) analyses market conditions and returns a structured signal:
+
+```
+PAIR / DIRECTION / ENTRY / SL / TP / CONFIDENCE / REASON
+```
+
+The route loads the last 10 trades, computes today's win/loss stats and current streak, then prepends live JST session context (Tokyo open/London/NY overlap windows) to the system prompt.
+
+Chart symbols: `FX:EURUSD`, `TVC:GOLD`, `TVC:SILVER`. Intervals: `1m`, `5m`, `1h`. Timezone: `Asia/Tokyo`.
 
 ---
 
-## Tech Stack
+## LLM Provider System
 
-### Flutter App
+### `call_llm` — parallel racing with judge (`dur_assistant.py`)
 
-| | |
-|---|---|
-| Language | Dart 3 |
-| Framework | Flutter 3.11+ |
-| State management | Riverpod 2 (`@riverpod` code-gen) |
-| Navigation | GoRouter 13 (`wallpaperRouterProvider` for finance panel) |
-| Data models | Freezed + JSON Serializable |
-| HTTP client | Dio 5 (Bearer token auth) |
-| Local cache | Hive Flutter |
-| Charts | fl_chart, `webview_flutter` (Android/iOS), `webview_windows` (Windows WebView2) |
-| UI scaling | flutter_screenutil — sidebar `280×520`, finance panel `360×800` design size |
-| Lottie | `lottie ^3.1.0` — weather icons from Google Pixel Weather via raw.githubusercontent.com |
-| Auth | Firebase Auth + Google Sign-In |
-| Realtime DB | Cloud Firestore (direct SDK reads, real-time streams) |
-| Push | Firebase Cloud Messaging + flutter_local_notifications |
-| Window management | `window_manager ^0.3.9` |
-| Voice capture | `record ^5.2.0` (WASAPI, real amplitude stream) |
-| Text-to-speech | `flutter_tts ^4.0.0` |
+All three providers start at the same time:
 
-### FastAPI Backend
+```
+Claude (Sonnet 4.6) ─────────────► candidate A  ┐
+OpenAI (GPT-4o) ─────────────────► candidate B  ├─► Judge picks / synthesises
+Groq (llama-3.3-70b) ────────────► candidate C  ┘
+```
 
-| | |
-|---|---|
-| Language | Python 3.12 |
-| Framework | FastAPI 0.111 + Uvicorn |
-| Validation | Pydantic v2 |
-| Database | Cloud Firestore (via `firebase-admin`) |
-| Auth | Firebase ID token verification |
-| AI — Primary | Anthropic Claude `claude-sonnet-4-6` |
-| AI — Fallback | OpenAI GPT-4o → Ollama (`qwen2.5` local, 25 s timeout) |
-| STT | faster-whisper (local) |
-| Computer control | `pyautogui`, `psutil`, `pygetwindow`, `mss` |
-| News images | Google News RSS + base64 URL decode + `og:image` scrape (BeautifulSoup) |
-| Scheduler | APScheduler (daily reminders, auto-pay) |
+- **Judge provider:** whichever cloud model succeeded — Claude first, else OpenAI.
+- **Judge skip:** if fewer than `JUDGE_MIN_CANDIDATES = 2` cloud responses survive, the sole survivor returns directly.
+- **Toggle:** `ENABLE_JUDGE = False` in `dur_assistant.py` switches to pure race (first wins, rest cancelled).
+
+### `call_mode0_llm` — parallel race, first wins (`mode0_assistant.py`)
+
+Claude's full 12-iteration tool-use loop and Groq's 4-iteration loop race simultaneously. The first complete loop wins; the other task is cancelled. Computer control favours speed — a judge layer would cause conflicting tool-call sequences.
+
+### STT providers (`transcribe.py`)
+
+1. **Gemini 1.5 Flash** — primary (fast, quota-limited per day)
+2. **faster-whisper (local)** — automatic fallback when Gemini daily quota exhausts
 
 ---
 
-## Architecture
+## API Reference
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│                        Flutter App                             │
-│                                                                │
-│   UnifiedScreen (280×520 sidebar, left edge, always-on-top)   │
-│   ┌─────────────────────────────────────────────────────────┐  │
-│   │  ArchWidget      — voice pill, WASAPI continuous listen │  │
-│   │  WeatherWidget   — wttr.in + Lottie animation           │  │
-│   │  UnifiedSearchBar— text → DUR AI                        │  │
-│   │  SlideshowWidget — rates/quote/news/orb auto-rotation   │  │
-│   │  TimeDateWidget  — live clock                           │  │
-│   └─────────────────────────────────────────────────────────┘  │
-│                                                                │
-│   FinancePanelOverlay (slides up, window → 390×844)           │
-│   ┌─────────────────────────────────────────────────────────┐  │
-│   │  wallpaperRouterProvider GoRouter                       │  │
-│   │  Dashboard · Bills · Savings · Investments · Dur · Trade│  │
-│   └─────────────────────────────────────────────────────────┘  │
-│                                                                │
-│   Riverpod:  financePanelProvider  pinnedProvider             │
-│              authStateProvider     exchangeRatesProvider       │
-│   Services:  VoiceService  ComputerControlService             │
-│              BillResetService  ProactiveService                │
-│                                                                │
-│   WindowManagerHelper                                          │
-│     setUnifiedMode()        → 280×520, always-on-top, x=0    │
-│     setUnifiedFinanceMode() → 390×844, always-on-top, y=0    │
-└──────────────────────┬──────────────────┬──────────────────────┘
-                       │ Firestore SDK    │ Dio HTTPS + Firebase JWT
-                       │ (real-time)      │ (allocation, AI, control)
-                       ▼                  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  Google Firebase              FastAPI Backend (:8000)            │
-│  Firestore  Auth  FCM         /auth  /bills  /savings            │
-│                               /investments  /income  /allocation │
-│                               /assistant  /settings  /trades     │
-│                               /computer  /transcribe  /rates     │
-│                               /news  /insight                    │
-│                                                                  │
-│                               LLM chain:                         │
-│                                 Claude sonnet-4-6 (primary)      │
-│                                 GPT-4o (fallback)                │
-│                                 Ollama local (last resort, 25s)  │
-└──────────────────────────────────────────────────────────────────┘
-```
+All endpoints: `http://localhost:8000/api/v1/...`
 
----
+Authentication: Firebase ID token as `Authorization: Bearer <token>` header.
 
-## Slideshow Widget
-
-The slideshow auto-rotates through 7 fixed slides (7-position schedule):
-
-| Slot | Content | Duration |
-|------|---------|---------|
-| 0 | Live exchange rates (EUR/USD, USD/UGX, JPY/USD, UGX/USD) | 10 s |
-| 1 | Villain/antihero quote — Ollama-generated daily, hardcoded offline fallback | 10 s |
-| 2–5 | 4 news slots (see below) | 10 s each |
-| 6 | AI orb with rotating hint text | 60 s |
-
-**News rotation:** The backend fetches 12+ headlines across 7 interest categories. Each of the 4 news slots independently cycles through the pool — a headline is shown 3 times in its slot before advancing 4 positions to the next item, keeping all 4 slots showing different articles.
-
-**Interest categories:** Technology (phones, laptops, GPUs, Intel/AMD/Nvidia, Apple, Samsung, Microsoft, Lenovo) · Uganda · Cars & F1 · Space & Rockets · Aviation · Gaming (Xbox, PlayStation, Nintendo) · Robotics
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/auth/token` | Verify Firebase token, return user profile |
+| GET/POST/PATCH/DELETE | `/bills` / `/bills/{id}` | Bill CRUD |
+| POST | `/bills/{id}/pay` | Toggle bill paid/unpaid |
+| GET/POST/DELETE | `/savings` / `/savings/{id}` | Savings goal CRUD |
+| GET/POST/DELETE | `/investments` / `/investments/{id}` | Investment CRUD |
+| GET/POST/DELETE | `/income` / `/income/{id}` | Income record CRUD |
+| POST | `/allocation/run` | Run AI allocation engine |
+| POST | `/assistant/chat` | DUR financial chat |
+| GET | `/rates` | Live exchange rates (DFCU → open.er-api.com fallback) |
+| GET | `/news/headlines?limit=12` | Headlines across 7 categories (15 min cache) |
+| GET | `/insight/villain-quote` | Daily villain quote (Ollama, 30-quote fallback) |
+| POST | `/transcribe/audio` | WAV → text (Gemini → Whisper) |
+| POST | `/tts/speak` | Text → ElevenLabs MP3 |
+| POST | `/computer/chat` | DUR computer control chat |
+| GET | `/computer/info` | CPU / RAM / disk / uptime |
+| GET | `/trades/stats` | Win/loss/streak summary |
+| POST | `/trades/intel` | DUR Trading Intelligence signal |
+| GET/POST/PATCH/DELETE | `/trades` / `/trades/{id}` | Trade log CRUD |
+| GET | `/spotify/auth` | Start or complete Spotify OAuth (dual-role endpoint) |
+| GET | `/spotify/status` | `{"authorized": true/false}` |
+| GET | `/health` | `{"status": "healthy"}` |
 
 ---
 
 ## Firestore Data Model
+
+All data is scoped to `users/{uid}/`. No cross-user queries.
 
 ```
 users/{uid}/
@@ -206,9 +473,9 @@ users/{uid}/
   savings_goals/{id}     — name, targetAmount, currentAmount, priority, isSystem
   investments/{id}       — assetType, capitalInvested, currentValue,
                            allocationBuffer, targetAllocationPct, maturityDate
-  allocations/{id}       — full allocation result snapshot + aiMessage
-  reserve_buffer         — amount, updatedAt (single document)
-  chat_messages/{id}     — role, content, timestamp, context
+  allocations/{id}       — full allocation result snapshot with aiMessage
+  reserve_buffer         — single document: amount, updatedAt
+  chat_messages/{id}     — role, content, timestamp, context ('finance'|'computer')
   trades/{id}            — symbol, type, entryPrice, exitPrice, profitLoss,
                            outcome, reasoning
   computer_commands/{id} — command, actions, timestamp, mode
@@ -216,334 +483,86 @@ users/{uid}/
 
 **Investment asset types:**
 
-| Type | Behaviour |
-|------|-----------|
-| `treasuryBills`, `treasuryBonds`, `fixedDeposit` | Lock-until-maturity — allocation goes to `allocationBuffer` |
-| `unitTrust`, `moneyMarketFund`, `mtnShares`, `airtelShares`, `realEstate`, `agribusiness` | Toppable — allocation added to `currentValue` directly |
+- Lock-until-maturity (`allocationBuffer`): `treasuryBills`, `treasuryBonds`, `fixedDeposit`
+- Toppable (direct top-up): `unitTrust`, `moneyMarketFund`, `mtnShares`, `airtelShares`, `realEstate`, `agribusiness`
+
+**Firestore query rule:** Never chain two `.where()` — always use a single `.where()` and filter the remainder in Python to avoid requiring composite indexes.
 
 ---
 
-## Allocation Flow
+## Window Lifecycle
 
 ```
-POST /api/v1/allocation/run
-  └─ context_builder.py        — load bills, savings, investments, reserve from Firestore
-  └─ llm_allocation_service.py — Claude → structured AllocationDecision JSON
-  └─ allocation_engine.py      — pure 8-step function (no Firestore I/O)
-       Step 1: Score + rank bills by urgency
-       Step 2: Drain reserve buffer into bills
-       Step 3: Allocate fresh income to remaining bills
-       Step 4: Rebuild reserve (only when all bills clear)
-       Step 5: Emergency mode check (emergency fund < 1 month expenses)
-       Step 6: Savings allocation (emergency fund first → goals by priority)
-       Step 7: Investment allocation (by target weight %)
-       Step 8: Build status + AI narrative message
-  └─ allocation.py router      — write results back to Firestore
+App start              setUnifiedMode()         → 280×520, always-on-top, x=0, y=180
+User opens finances    setUnifiedFinanceMode()  → 390×844, always-on-top, x=0, y=0
+User closes finances   setUnifiedMode()         → back to 280×520
 ```
+
+`pinnedProvider` (Riverpod bool) controls `windowManager.setAlwaysOnTop()` live. The pin button in the top-right corner of the sidebar toggles it.
 
 ---
 
-## Mode 0 — Computer Control
+## Code Generation
 
-When DUR receives a non-finance voice or text command it runs a tool-use loop:
-
-```
-ArchWidget / UnifiedSearchBar
-  → VoiceService (WASAPI → Whisper STT)
-  → ComputerControlService.chat()
-  → POST /api/v1/computer/chat
-  → mode0_assistant.py
-      Primary:  Claude claude-sonnet-4-6 (tool-use, up to 12 iterations)
-      Fallback: Ollama qwen2.5 (16 slim tools, 4 iterations, 25 s timeout)
-      Last:     plain call_llm() (no tools)
-  → VoiceService.speak(reply) → ElevenLabs TTS
-```
-
-**Tools available to Claude** (full set, 30 tools): `launch_app`, `capture_screen`, `mouse_click`, `type_text`, `key_press`, `open_url`, `play_on_spotify`, `open_movie`, `set_volume`, `set_brightness`, file operations, window management, reminders, `web_search`.
-
-**Tools available to Ollama** (slim set, 16 tools): the most commonly used subset — `launch_app`, `capture_screen`, `mouse_click/move/scroll`, `type_text`, `key_press`, `open_url`, `play_on_spotify`, `open_movie`, `set_volume/mute/brightness`, `focus_window`, `close_window`.
-
----
-
-## Background Jobs (APScheduler)
-
-| Job | Schedule | What it does |
-|-----|----------|-------------|
-| Bill reminders | Daily 08:00 JST | FCM push for bills due soon |
-| Auto-pay trigger | Daily 06:00 JST | Marks auto-pay bills as paid when due |
-| Underfunded check | Daily 09:00 JST | Alerts on bills that can't be covered |
-| USE price sync | Weekly | Uganda Securities Exchange price update |
-
-**BillResetService** (Flutter) also runs on every app resume: marks paid bills as unpaid and advances `nextDueDate` when the due date has passed.
-
----
-
-## API Reference
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| `POST` | `/api/v1/auth/register` | Yes | Create user profile |
-| `GET` | `/api/v1/auth/profile` | Yes | Get user profile |
-| `POST` | `/api/v1/bills` | Yes | Create bill |
-| `GET` | `/api/v1/bills` | Yes | List bills |
-| `PATCH` | `/api/v1/bills/{id}/pay` | Yes | Mark paid / unpaid |
-| `POST` | `/api/v1/income` | Yes | Log income entry |
-| `POST` | `/api/v1/allocation/run` | Yes | Run LLM + engine allocation |
-| `GET` | `/api/v1/allocation/history` | Yes | Past allocation results |
-| `POST` | `/api/v1/assistant/chat` | Yes | Dur AI finance chat |
-| `GET` | `/api/v1/assistant/proactive` | Yes | Proactive screen insight |
-| `POST` | `/api/v1/trades` | Yes | Log trade |
-| `GET` | `/api/v1/trades/stats` | Yes | Win rate, avg P&L, streaks |
-| `POST` | `/api/v1/trades/intel` | Yes | DUR Trading Intelligence |
-| `POST` | `/api/v1/computer/chat` | Yes | Computer control (tool-use loop) |
-| `GET` | `/api/v1/computer/info` | Yes | System info (CPU/RAM/Disk) |
-| `POST` | `/api/v1/transcribe/audio` | Yes | Whisper STT — audio → text |
-| `GET` | `/api/v1/rates` | Yes | Exchange rates |
-| `GET` | `/api/v1/news/headlines` | No | Interest-based news (cached 15 min) |
-| `GET` | `/api/v1/insight/villain-quote` | No | Daily villain quote (cached daily) |
-
-All endpoints require `Authorization: Bearer <Firebase ID token>` unless marked No.
-
----
-
-## Project Structure
-
-```
-opendur/
-├── lib/
-│   ├── main.dart                         # Firebase, Hive, window_manager init
-│   ├── app.dart                          # Root widget — ScreenUtilInit(280×520) → UnifiedScreen
-│   ├── core/
-│   │   ├── constants/app_colors.dart     # Design tokens (durDark, durGold, durSurface…)
-│   │   ├── providers/
-│   │   │   └── app_mode_provider.dart    # financePanelProvider, pinnedProvider
-│   │   ├── services/
-│   │   │   ├── voice_service.dart        # WASAPI → Whisper → TTS; financePanelStream
-│   │   │   ├── computer_control_service.dart  # chat() + getSystemInfo()
-│   │   │   ├── proactive_service.dart    # Budget-limited proactive insights
-│   │   │   ├── bill_reset_service.dart   # Auto-advance bill due dates on resume
-│   │   │   ├── api_service.dart          # Dio singleton with Firebase JWT interceptor
-│   │   │   └── notification_service.dart # FCM + local notifications
-│   │   ├── theme/app_theme.dart          # ThemeData dark + light
-│   │   └── utils/
-│   │       ├── window_manager_helper.dart # setUnifiedMode / setUnifiedFinanceMode
-│   │       └── window_layer_helper.dart  # MethodChannel 'opendur/window_layer' (legacy)
-│   ├── features/
-│   │   ├── unified/
-│   │   │   ├── unified_screen.dart       # Root screen — sidebar + finance panel overlay
-│   │   │   └── widgets/
-│   │   │       ├── arch_widget.dart      # Voice pill (continuous listen + 8s watchdog)
-│   │   │       ├── weather_widget.dart   # wttr.in weather + Google Pixel Lottie icons
-│   │   │       ├── unified_search_bar.dart # Text input → DUR AI
-│   │   │       ├── slideshow_widget.dart # Rates/quote/news/orb rotation
-│   │   │       ├── time_date_widget.dart # Live clock
-│   │   │       └── finance_panel_overlay.dart # Full finance panel (slides up)
-│   │   ├── mode0/
-│   │   │   └── presentation/widgets/
-│   │   │       └── voice_visualizer.dart # Waveform bars (used by ArchWidget)
-│   │   ├── wallpaper/
-│   │   │   └── wallpaper_router.dart     # GoRouter for finance panel (6-tab shell)
-│   │   ├── dashboard/
-│   │   ├── bills/
-│   │   ├── savings/
-│   │   ├── investments/
-│   │   ├── income/
-│   │   ├── ai_assistant/
-│   │   ├── trading/
-│   │   └── settings/
-│   └── shared/
-│       ├── providers/user_provider.dart
-│       └── widgets/
-│
-├── backend/
-│   ├── main.py                           # FastAPI app, lifespan, router registration
-│   ├── core/
-│   │   ├── config.py                     # Pydantic settings (env vars)
-│   │   ├── firebase_admin.py             # firebase-admin init
-│   │   └── dependencies.py              # get_current_uid, get_firestore
-│   ├── routers/
-│   │   ├── auth.py                       # /auth
-│   │   ├── bills.py                      # /bills
-│   │   ├── savings.py                    # /savings/goals
-│   │   ├── investments.py                # /investments
-│   │   ├── income.py                     # /income
-│   │   ├── allocation.py                 # /allocation
-│   │   ├── assistant.py                  # /assistant
-│   │   ├── trading.py                    # /trades (intel + stats registered before /{id})
-│   │   ├── computer.py                   # /computer (AI + system info + screenshot)
-│   │   ├── transcribe.py                 # /transcribe (Whisper STT)
-│   │   ├── rates.py                      # /rates (exchange rates)
-│   │   ├── news.py                       # /news/headlines (Google News RSS + og:image)
-│   │   ├── insight.py                    # /insight/villain-quote (Ollama + fallback)
-│   │   └── settings_router.py            # /settings
-│   ├── models/
-│   │   ├── bill.py
-│   │   ├── investment.py
-│   │   ├── allocation_decision.py        # LLM output schema
-│   │   └── allocation_result.py          # API response schema
-│   └── services/
-│       ├── dur_assistant.py              # build_system_prompt, call_llm, call_trading_llm
-│       ├── llm_allocation_service.py     # Claude/OpenAI → AllocationDecision
-│       ├── allocation_engine.py          # Pure 8-step allocation algorithm
-│       ├── context_builder.py            # Assemble FinancialContext from Firestore
-│       ├── computer_service.py           # pyautogui / psutil / mss wrappers
-│       ├── mode0_assistant.py            # Computer control tool-use loop
-│       ├── ollama_service.py             # Local LLM fallback (25 s timeout, slim tools)
-│       ├── fast_path_service.py          # Rule-based fast path for simple commands
-│       └── scheduler.py                  # APScheduler daily jobs
-│
-├── windows/
-│   └── runner/
-│       ├── flutter_window.cpp/.h         # Registers 'opendur/window_layer' MethodChannel
-│       └── win32_window.cpp/.h           # Zone hit-testing, SetWallpaperMode (legacy)
-│
-├── pubspec.yaml
-├── CLAUDE.md                             # Dev guide for Claude Code
-└── README.md                             # This file
-```
-
----
-
-## Quick Start
-
-### Prerequisites
-
-| Tool | Minimum version |
-|------|----------------|
-| Flutter SDK | 3.11.5 |
-| Python | 3.12 |
-| Firebase CLI | latest (`npm i -g firebase-tools`) |
-| Visual Studio Build Tools | 2022 (Windows native build) |
-| Windows SDK | 10.0.22000+ |
-
-### 1 — Install
+After editing any `@freezed`, `@riverpod`, or `@JsonSerializable` annotated class:
 
 ```bash
-git clone <repo-url>
-cd opendur
-flutter pub get
 flutter pub run build_runner build --delete-conflicting-outputs
 ```
 
-### 2 — Firebase
-
-```bash
-dart pub global activate flutterfire_cli
-flutterfire configure   # updates lib/firebase_options.dart
-```
-
-Download `google-services.json` → `android/app/`. Generate a service account key → `backend/serviceAccountKey.json`.
-
-### 3 — Backend
-
-```bash
-cd backend
-python -m venv .venv
-.venv\Scripts\Activate.ps1   # Windows
-# source .venv/bin/activate  # macOS / Linux
-
-pip install -r requirements.txt
-cp .env.example .env          # fill in keys
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-# Swagger → http://localhost:8000/docs
-```
-
-Minimum `.env`:
-```env
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-ALLOWED_ORIGINS=http://localhost:8000
-```
-
-### 4 — Run
-
-```bash
-# Windows — cold build required on first run or after any C++ change
-flutter clean && flutter run -d windows
-
-# Hot restart after first build (no native plugin changes)
-flutter run -d windows
-
-# Android emulator
-flutter run -d emulator-5554
-
-# Physical device with custom backend URL
-flutter run --dart-define=API_BASE_URL=http://192.168.x.x:8000/api/v1
-```
-
-> **Windows cold build:** `webview_windows`, `window_manager`, `record`, and the `opendur/window_layer` MethodChannel are all C++ plugins. Any change to `.cpp`/`.h` files requires `flutter clean && flutter run`. Hot restart is safe after the first successful cold build.
+Generated files (`*.g.dart`, `*.freezed.dart`) are committed to the repo.
 
 ---
 
-## Environment Variables
+## Key Conventions
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `ANTHROPIC_API_KEY` | Yes* | Claude API key (primary LLM) |
-| `OPENAI_API_KEY` | Yes* | OpenAI key (fallback LLM + Whisper) |
-| `ALLOWED_ORIGINS` | Yes | Comma-separated CORS origins |
-| `OLLAMA_BASE_URL` | No | Local Ollama URL (default: `http://localhost:11434`) |
-| `OLLAMA_MODEL` | No | Ollama model (default: `qwen2.5:7b`) |
-| `ENVIRONMENT` | No | `development` or `production` |
+### camelCase in Firestore, snake_case in Python
 
-\* At least one of `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is needed. Ollama is used as last resort with no key.
+Flutter's `freezed` writes `toJson()` in camelCase. Python uses snake_case. Each model's `from_firestore()` translates:
 
----
+```python
+# Reading
+is_paid = data.get("isPaid", False)
+next_due_date = data.get("nextDueDate", ...)
 
-## Key Design Decisions
+# Writing back
+ref.update({"allocatedAmount": val, "updatedAt": SERVER_TIMESTAMP})
+```
 
-- **Single unified screen.** The old three-mode architecture (Mode 0 notch / Mode 1 finance / Wallpaper overlay) was replaced by a single 280×520 sidebar. The finance panel is an overlay that slides up inside the same window, which expands to 390×844 to render it at its design size.
+### ScreenUtil sizing
 
-- **Firestore as source of truth.** Flutter reads via real-time SDK streams. The backend only writes — allocation results, computer commands — via `firebase-admin`. No REST layer for CRUD reads.
+| Context | `ScreenUtilInit` design size |
+|---------|------------------------------|
+| `app.dart` (sidebar root) | 280×520 |
+| `FinancePanelOverlay` (inner widget) | 360×800 with `MediaQuery(390×844)` override |
 
-- **camelCase in Firestore, snake_case in Python.** `freezed` writes camelCase. Python models translate in `from_firestore()`.
+Never add a parent `ScreenUtilInit` around `FinancePanelOverlay`'s `MaterialApp.router`. The singleton re-initialises inside the overlay; a second outer one at the wrong display size corrupts all `.w`/`.h` values inside the panel.
 
-- **Single-field Firestore queries.** Never chain two `.where()` — composite index required. Additional filtering in Python.
+### Platform-conditional WebView (trading charts)
 
-- **LLM decides, engine calculates.** `allocation_engine.py` is a pure function. The LLM produces `AllocationDecision` JSON; the engine executes deterministically from it.
+```dart
+if (defaultTargetPlatform == TargetPlatform.windows)
+  Webview(windowsController)     // webview_windows ^0.2.2
+else
+  WebViewWidget(controller: mobileController)  // webview_flutter ^4.10.0
+```
 
-- **Dual WebView for charts.** `webview_flutter` on Android/iOS; `webview_windows` on Windows. Neither has a platform implementation for the other — always guard behind `defaultTargetPlatform`.
+Neither package has an implementation on the other platform — always keep chart code behind the platform guard to avoid `MissingPluginException`.
 
-- **ScreenUtilInit placement.** Outer `app.dart` uses `ScreenUtilInit(280, 520)` for the sidebar. `FinancePanelOverlay` has its own inner `ScreenUtilInit(360, 800)` + `MediaQuery(size: 390×844)` — isolating the panel's scale factor from the sidebar's.
+### Bill Auto-Reset Service
 
-- **Ollama 25-second hard timeout.** When both Claude and OpenAI are unavailable, Ollama gets 25 seconds for the Mode 0 tool-use loop. It uses a 16-tool slim set (vs. 30 for Claude) to reduce prompt length and generation time.
+`BillResetService` marks paid bills as unpaid and advances `nextDueDate` when the due date passes. Runs on `AppLifecycleState.resumed` via `WidgetsBindingObserver` in `_OpenDurAppState`. Starts when an auth user is present, stops on sign-out.
 
-- **News image pipeline.** Google News RSS `lh3.googleusercontent.com/proxy/` thumbnails are decoded from their base64 content to get the original image URL. Google News article links (`CBMi…` identifiers) are decoded from base64 protobuf to extract the real article URL, then `og:image` is fetched concurrently with a 4-second timeout. UTM tracking params (`?utm_source=google`) are handled by checking only the URL host, not the full string.
+### News image pipeline
 
----
+The news backend resolves images in priority order:
 
-## Debug Log Emoji Convention
+1. `media:thumbnail` / `media:content` in RSS feed (skip if `googleusercontent` host)
+2. `<img>` tag in RSS `<description>` HTML — decode `lh3.googleusercontent.com/proxy/{base64}` to get the original URL
+3. Decode Google News article identifier (`CBMi…` base64 protobuf) → extract real article URL → fetch `og:image` concurrently (4 s timeout per article)
 
-### Backend
+All Google host checks use `_is_google_host(url)` which inspects `urlparse(url).netloc` — never `"google" in url`, which would falsely reject URLs containing `?utm_source=google` tracking params.
 
-| Emoji | Meaning |
-|-------|---------|
-| 🤖 | DUR AI assistant boundary |
-| 🖥️ | Computer control / Mode 0 |
-| 🦙 | Ollama local LLM |
-| 🟣 | Anthropic Claude call |
-| 🟢 | OpenAI call |
-| 📰 | News fetch |
-| 💡 | Insight / villain quote |
-| 🔊 | TTS (ElevenLabs) |
-| 🎙️ | Whisper transcription |
-| ✅ | Success |
-| ❌ | Hard failure |
-| ⚠️ | Non-fatal skip |
-| ⏱️ | Timeout |
+### Backend router registration order
 
-### Flutter
-
-| Emoji | Meaning |
-|-------|---------|
-| 🔄 | Window transition |
-| 🎙️ | VoiceService / ArchWidget |
-| 🖥️ | ComputerControlService |
-| 💬 | ChatRepository |
-| 🔔 | BillResetService |
-
----
-
-## License
-
-Private — all rights reserved.
+In `trading.py`, the literal-path routes `/trades/stats` and `/trades/intel` must be defined **before** the wildcard `/{trade_id}` route to prevent FastAPI matching the string `"intel"` as a trade ID.

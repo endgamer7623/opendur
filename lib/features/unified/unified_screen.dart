@@ -150,13 +150,13 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
         children: [
           // ── Rounded, semi-transparent sidebar shell ───────────────────────
           ClipRRect(
-            borderRadius: BorderRadius.circular(30),
+            borderRadius: BorderRadius.circular(10),
             child: Container(
               width: double.infinity,
               height: double.infinity,
               decoration: BoxDecoration(
                 color: AppColors.durDark.withAlpha(102),
-                borderRadius: BorderRadius.circular(30),
+                borderRadius: BorderRadius.circular(10),
               ),
               child: Stack(
                 children: [

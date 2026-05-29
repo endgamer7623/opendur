@@ -24,3 +24,4 @@ plyer==2.1.0
 pywin32==306
 google-genai>=1.0.0
 elevenlabs>=1.0.0
+playwright>=1.40.0

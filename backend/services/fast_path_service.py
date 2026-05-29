@@ -12,6 +12,7 @@ Patterns handled here:
   • Show desktop / minimize all
   • Open URL: open <url> [in <browser>]
   • Reminders: set / list / cancel
+  • Spotify: play <query>, pause, resume, next, previous
 """
 from __future__ import annotations
 
@@ -35,20 +36,46 @@ class FastResult:
     actions: list[dict] = field(default_factory=list)
 
 
-def try_fast_path(message: str) -> Optional[FastResult]:
+# ── STT correction table ──────────────────────────────────────────────────────
+_STT_FIXES: dict[str, str] = {
+    "central sea":      "Central Cee",
+    "central c":        "Central Cee",
+    "the weakened":     "The Weeknd",
+    "the weekend":      "The Weeknd",
+    "lill baby":        "Lil Baby",
+    "travis cock":      "Travis Scott",
+    "kendrick lama":    "Kendrick Lamar",
+    "juice world":      "Juice WRLD",
+    "juice word":       "Juice WRLD",
+    "nba youngboy":     "NBA YoungBoy",
+    "young boy":        "NBA YoungBoy",
+    "polo g":           "Polo G",
+}
+
+# Words that mean "play" is NOT a music command — fall through to LLM
+_NON_MUSIC_PLAY = re.compile(
+    r'\b(movie|film|video|episode|game|show|tv|netflix|youtube)\b', re.IGNORECASE
+)
+
+
+def _fix_stt(text: str) -> str:
+    for wrong, correct in _STT_FIXES.items():
+        text = re.sub(re.escape(wrong), correct, text, flags=re.IGNORECASE)
+    return text
+
+
+async def try_fast_path(message: str) -> Optional[FastResult]:
     """Return a FastResult if the message matches a simple pattern, else None."""
     msg = message.lower().strip()
 
     # ── Volume ────────────────────────────────────────────────────────────────
 
-    # "what's the volume" / "current volume"
     if re.search(r'\b(what(?:\'s| is) (?:the )?|current |check )?volume\??$', msg):
         r = get_volume()
         if "error" not in r:
             state = " (muted)" if r.get("muted") else ""
             return FastResult(f"Volume is at {r['volume']}%{state}.", [_act("get_volume", {}, r)])
 
-    # "set volume to 75" / "volume 50%" / "volume to 30"
     m = re.match(r'(?:set |adjust )?volume (?:to |at )?(\d{1,3})\s*%?$', msg)
     if m:
         level = int(m.group(1))
@@ -56,39 +83,33 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         reply = f"Volume set to {level}%." if r.get("set") else f"Couldn't set volume: {r.get('error')}"
         return FastResult(reply, [_act("set_volume", {"level": level}, r)])
 
-    # "volume up" / "turn up the volume" / "increase volume"
     if re.search(r'\b(volume up|turn up|increase volume|louder)\b', msg):
         cur = get_volume().get("volume", 50)
         new = min(100, cur + 10)
         r = set_volume(new)
         return FastResult(f"Volume up to {new}%.", [_act("set_volume", {"level": new}, r)])
 
-    # "volume down" / "turn down volume" / "quieter"
     if re.search(r'\b(volume down|turn down|decrease volume|quieter|lower volume)\b', msg):
         cur = get_volume().get("volume", 50)
         new = max(0, cur - 10)
         r = set_volume(new)
         return FastResult(f"Volume down to {new}%.", [_act("set_volume", {"level": new}, r)])
 
-    # "mute" / "mute the audio"
     if re.match(r'^mute\b', msg) or re.search(r'\bmute (?:the )?(?:audio|sound|music|volume|pc|computer)\b', msg):
         r = set_mute(True)
         return FastResult("Muted.", [_act("set_mute", {"muted": True}, r)])
 
-    # "unmute" / "unmute audio"
     if re.match(r'^unmute\b', msg) or re.search(r'\bunmute\b', msg):
         r = set_mute(False)
         return FastResult("Unmuted.", [_act("set_mute", {"muted": False}, r)])
 
     # ── Brightness ────────────────────────────────────────────────────────────
 
-    # "what's the brightness" / "current brightness"
     if re.search(r'\b(what(?:\'s| is) (?:the )?|current |check )?brightness\??$', msg):
         r = get_brightness()
         if "error" not in r:
             return FastResult(f"Brightness is at {r['brightness']}%.", [_act("get_brightness", {}, r)])
 
-    # "set brightness to 60" / "brightness 80%"
     m = re.match(r'(?:set |adjust )?brightness (?:to |at )?(\d{1,3})\s*%?$', msg)
     if m:
         level = int(m.group(1))
@@ -96,14 +117,12 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         reply = f"Brightness set to {level}%." if r.get("set") else f"Couldn't set brightness: {r.get('error')}"
         return FastResult(reply, [_act("set_brightness", {"level": level}, r)])
 
-    # "brightness up" / "increase brightness"
     if re.search(r'\b(brightness up|increase brightness|brighter)\b', msg):
         cur = get_brightness().get("brightness", 50)
         new = min(100, cur + 10)
         r = set_brightness(new)
         return FastResult(f"Brightness up to {new}%.", [_act("set_brightness", {"level": new}, r)])
 
-    # "brightness down" / "decrease brightness" / "dimmer"
     if re.search(r'\b(brightness down|decrease brightness|dimmer|dim (?:the )?screen)\b', msg):
         cur = get_brightness().get("brightness", 50)
         new = max(0, cur - 10)
@@ -111,8 +130,6 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         return FastResult(f"Brightness down to {new}%.", [_act("set_brightness", {"level": new}, r)])
 
     # ── Kill process ──────────────────────────────────────────────────────────
-    # Only fires on unambiguous kill intent (kill/terminate/end task)
-    # "close X" is intentionally excluded — that might mean close the window
 
     m = re.match(r'(?:kill|terminate|end task|force quit|force close)\s+(?:process\s+|app\s+|program\s+)?(.+)', msg)
     if m:
@@ -121,7 +138,6 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         if r.get("killed"):
             procs = ", ".join(r.get("processes", [name]))
             return FastResult(f"Killed {procs}.", [_act("kill_process", {"name": name}, r)])
-        # Fall through to LLM if not found — it can try alternatives
 
     # ── Show desktop / minimize all ───────────────────────────────────────────
 
@@ -129,8 +145,7 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         r = minimize_window("all")
         return FastResult("Showing desktop — all windows minimized.", [_act("minimize_window", {"title": "all"}, r)])
 
-    # ── Open URL ─────────────────────────────────────────────────────────────
-    # Only fast-path when the URL is clearly identifiable
+    # ── Open URL ──────────────────────────────────────────────────────────────
 
     m = re.match(
         r'(?:open|go to|browse to|navigate to|visit)\s+'
@@ -148,9 +163,6 @@ def try_fast_path(message: str) -> Optional[FastResult]:
 
     # ── Reminders ─────────────────────────────────────────────────────────────
 
-    # "remind me to call John in 30 minutes"
-    # "remind me in 2 hours to take medication"
-    # "set a reminder to check email in 45 min"
     m = re.search(
         r'remind(?:\s+me)?(?:\s+to)?\s+(.+?)\s+in\s+(\d+(?:\.\d+)?)\s*(min(?:ute)?s?|hr?s?|hours?)',
         msg,
@@ -176,7 +188,6 @@ def try_fast_path(message: str) -> Optional[FastResult]:
             [_act("schedule_reminder", {"text": text, "delay_minutes": minutes}, r)],
         )
 
-    # "show reminders" / "list reminders" / "what reminders"
     if re.search(r'\b(show|list|what are|any)\b.{0,15}\breminders?\b', msg) or msg in ("reminders", "my reminders"):
         items = list_reminders()
         if not items:
@@ -184,12 +195,49 @@ def try_fast_path(message: str) -> Optional[FastResult]:
         lines = [f"  • [{r['id']}] {r['text']} — {r['minutes_left']} min left" for r in items]
         return FastResult("Pending reminders:\n" + "\n".join(lines), [])
 
-    # "cancel reminder abc12345"
     m = re.match(r'cancel (?:reminder\s+)?([a-f0-9]{6,8})$', msg)
     if m:
         r = cancel_reminder(m.group(1))
         if r.get("cancelled"):
             return FastResult(f"Cancelled reminder: \"{r['text']}\".", [_act("cancel_reminder", {"id": m.group(1)}, r)])
+
+    # ── Spotify playback controls ─────────────────────────────────────────────
+
+    from services.spotify_api_service import (
+        play_spotify_api, pause_playback, resume_playback,
+        next_track, previous_track, is_authorized,
+    )
+
+    if is_authorized():
+        if re.search(r'\b(pause|pause music|pause spotify|stop music)\b', msg):
+            r = await pause_playback()
+            return FastResult("Paused.", [_act("pause_playback", {}, r)])
+
+        if re.search(r'\b(resume|resume music|unpause|continue playing)\b', msg) and not re.match(r'play\s+\S', msg):
+            r = await resume_playback()
+            return FastResult("Resumed.", [_act("resume_playback", {}, r)])
+
+        if re.search(r'\b(next|next song|next track|skip|skip song)\b', msg):
+            r = await next_track()
+            return FastResult("Skipped to next track.", [_act("next_track", {}, r)])
+
+        if re.search(r'\b(previous|previous song|previous track|go back|last song)\b', msg):
+            r = await previous_track()
+            return FastResult("Going back to previous track.", [_act("previous_track", {}, r)])
+
+        m = re.match(r'^play\s+(.+)$', msg, re.IGNORECASE)
+        if m and not _NON_MUSIC_PLAY.search(msg):
+            raw = m.group(1).strip()
+            raw = re.sub(r'^(me some\s+|me an?\s+|me\s+|some\s+|a\s+|an\s+)', '', raw, flags=re.IGNORECASE).strip()
+            query = _fix_stt(raw)
+            print(f"  ⚡ [FastPath] spotify_play: '{query}'")
+            r = await play_spotify_api(query)
+            if r.get("status") == "playing":
+                return FastResult(
+                    f"Playing \"{query}\" on Spotify.",
+                    [_act("spotify_play", {"query": query}, r)],
+                )
+            # API failed — fall through to LLM
 
     return None  # No pattern matched — caller should use the LLM
 
