@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     ollama_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
     ai_model: str = "gpt-4o"
 
+    # ── Tier-2 personality (Mistral Medium) ────────────────────────────────
+    # Set MISTRAL_API_KEY in .env to enable opinionated argument layer.
+    mistral_api_key: str = "VVS50VJfM4jH5RAW0YdlKFmcttnwJ8Op"
+    # Model used for Tier-2 opinion generation.
+    mistral_model: str = "mistral-medium-latest"
+    # Master toggle — set ENABLE_OPINION_LAYER=false in .env for pure offline mode.
+    enable_opinion_layer: bool = True
+
     secret_key: str = "dev-secret-key"
     environment: str = "development"
     allowed_origins: str = "http://localhost:3000"

@@ -5,7 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:opendur/core/constants/app_colors.dart';
 import 'package:opendur/core/providers/app_mode_provider.dart';
+import 'package:opendur/core/services/background_sensor_service.dart';
 import 'package:opendur/core/services/computer_control_service.dart';
+import 'package:opendur/core/services/mistral_opinion_service.dart';
+import 'package:opendur/core/services/mode0_personality_service.dart';
+import 'package:opendur/core/services/tier1_confirmation_service.dart';
 import 'package:opendur/core/services/voice_service.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
 import 'package:opendur/core/utils/window_manager_helper.dart';
@@ -75,6 +79,9 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
       }, fireImmediately: true);
     });
 
+    BackgroundSensorService.instance.start();
+    Mode0PersonalityService.instance.start(); // fire-and-forget async
+
     // Listen for finance panel open/close voice commands.
     _financeSub = VoiceService.instance.financePanelStream.listen((open) {
       if (open) {
@@ -90,6 +97,8 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   void dispose() {
     _financeSub?.cancel();
     _financeCtrl.dispose();
+    Mode0PersonalityService.instance.stop();
+    BackgroundSensorService.instance.stop();
     super.dispose();
   }
 
@@ -121,13 +130,52 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   // ── AI command handler (shared between arch + search bar) ─────────────────
 
   Future<void> _handleCommand(String text) async {
+    Mode0PersonalityService.instance.notifyInteraction();
     _chatHistory.add({'role': 'user', 'content': text});
     final result = await ComputerControlService.instance.chat(
       message: text,
       history: List.from(_chatHistory),
     );
     _chatHistory.add({'role': 'assistant', 'content': result.reply});
-    await VoiceService.instance.speak(result.reply);
+
+    if (result.actions.isEmpty) {
+      // Conversational response (no tool was executed) — speak the LLM reply directly.
+      await VoiceService.instance.speak(result.reply);
+      return;
+    }
+
+    // ── Tier-2: fire HTTP request BEFORE Tier-1 TTS so it runs concurrently ─
+    final tier2Future = MistralOpinionService.instance.getOpinion(
+      userMessage: text,
+      actions: result.actions,
+    );
+
+    // ── Tier-1: mood-colored offline confirmation (always speaks) ────────────
+    final confirmation = await Tier1ConfirmationService.instance.selectConfirmation(
+      actions: result.actions,
+    );
+    if (confirmation.isNotEmpty) {
+      await VoiceService.instance.speak(confirmation);
+    } else {
+      await VoiceService.instance.speak(result.reply);
+    }
+
+    // ── Tier-2: collect result within grace window after T1 finishes ─────────
+    // tier2Future already has a kTier2TotalTimeout internal hard cap.
+    // We wait at most kPostT1GraceMs more — a miss means silent drop, never
+    // a late utterance appearing seconds after the confirmation.
+    String? opinion;
+    try {
+      opinion = await tier2Future.timeout(
+        const Duration(milliseconds: kPostT1GraceMs),
+        onTimeout: () => null,
+      );
+    } catch (_) {
+      opinion = null;
+    }
+    if (opinion != null && opinion.isNotEmpty) {
+      await VoiceService.instance.speak(opinion);
+    }
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -144,21 +192,34 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
       }
     });
 
+    // Keep personality engine informed when finance panel opens or closes
+    // (suppresses proactive remarks while the finance overlay is visible).
+    ref.listen<bool>(financePanelProvider, (_, isOpen) {
+      Mode0PersonalityService.instance.setFinancePanelOpen(isOpen);
+    });
+
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(
         children: [
-          // ── Rounded, semi-transparent sidebar shell ───────────────────────
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-              width: double.infinity,
-              height: double.infinity,
-              decoration: BoxDecoration(
-                color: AppColors.durDark.withAlpha(102),
-                borderRadius: BorderRadius.circular(10),
+          // ── Rounded sidebar shell — opaque when a bright window is behind ──
+          ValueListenableBuilder<bool>(
+            valueListenable: BackgroundSensorService.instance.isLightBackground,
+            builder: (context, isLight, child) => ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeInOut,
+                width: double.infinity,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: AppColors.durDark.withAlpha(isLight ? 220 : 102),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: child,
               ),
-              child: Stack(
+            ),
+            child: Stack(
                 children: [
                   SafeArea(
                     child: Padding(
@@ -207,7 +268,6 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
                   ),
                 ],
               ),
-            ),
           ),
 
           // ── Finance panel — slides up from the bottom ─────────────────────

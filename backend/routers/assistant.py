@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -879,3 +881,201 @@ async def clear_history(
         deleted += 1
     print(f"  ✅ {deleted} message(s) deleted")
     return {"status": "cleared"}
+
+
+# ── Tier-2 Opinion Engine ─────────────────────────────────────────────────────
+#
+# POST /assistant/opinion
+#
+# Receives trigger context from Flutter (mood band, action type, trigger type,
+# rolling exchange memory) and returns a short TTS-ready opinion from Mistral
+# Medium, or an empty string on timeout / disabled toggle / missing key.
+#
+# Design invariants:
+#   - Task execution is NEVER blocked — this endpoint is called after the action.
+#   - 4-second hard timeout on the Mistral call; returns "" rather than erroring.
+#   - 41-word cap enforced both in the system prompt and as a code backstop.
+#   - Agreement path: if user agrees with DUR, it responds warmly (not combatively).
+#   - Factual humility: model instructed to lean on opinion, not invented stats.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Paths to editable asset files (resolve from this file's grandparent = project root)
+_ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "assets")
+_BELIEFS_PATH = os.path.normpath(os.path.join(_ASSETS_DIR, "persona_beliefs.json"))
+_STYLES_PATH  = os.path.normpath(os.path.join(_ASSETS_DIR, "response_styles.json"))
+
+# Mistral API base (OpenAI-compatible)
+_MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
+
+
+@lru_cache(maxsize=1)
+def _load_beliefs() -> dict:
+    """Load persona_beliefs.json once and cache. Restart backend to reload."""
+    try:
+        with open(_BELIEFS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        print(f"🎭 [opinion] beliefs loaded ({len(data.get('opinions', []))} opinions)")
+        return data
+    except Exception as e:
+        print(f"⚠️ [opinion] could not load beliefs: {e}")
+        return {}
+
+
+@lru_cache(maxsize=1)
+def _load_response_styles() -> dict:
+    """Load response_styles.json once and cache."""
+    try:
+        with open(_STYLES_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"⚠️ [opinion] could not load response_styles: {e}")
+        return {}
+
+
+def _build_opinion_system_prompt(beliefs: dict, mood_band: str, styles: dict) -> str:
+    identity   = beliefs.get("identity", {})
+    opinions   = beliefs.get("opinions", [])
+    likes      = beliefs.get("likes", [])
+    dislikes   = beliefs.get("dislikes", [])
+
+    weights   = styles.get("weights", {}).get(mood_band, {
+        "interjection": 10, "short_phrase": 20, "one_sentence": 45, "full_argument": 25
+    })
+    interjs   = styles.get("interjections", {}).get(mood_band, [])
+    agreements = styles.get("agreement", {}).get(mood_band, [])
+    disagrees  = styles.get("disagreement", {}).get(mood_band, [])
+
+    # Build compact opinions block — only will_argue opinions go in prompt
+    opinion_lines = []
+    for op in opinions:
+        if not op.get("will_argue"):
+            continue
+        why_short = op.get("why", "")[:160]
+        agree_signals = ", ".join(op.get("agree_with", [])[:4])
+        opinion_lines.append(
+            f"[{op['display']}] Stance: {op['stance']}. "
+            f"Why: {why_short}... "
+            f"Dislikes: {op.get('dislikes', '')}. "
+            f"User agree signals: {agree_signals}."
+        )
+
+    mood_tone = {
+        "happy":   "You're in a good mood. Be warm and playful — still opinionated but approachable.",
+        "funny":   "You're feeling irreverent. Be quick and witty. A bit smug is fine.",
+        "neutral": "You're measured. Direct, no warmth, no coldness. Say exactly what you mean.",
+        "annoyed": "You're irritated. Short, combative, pointed. Don't over-explain.",
+        "lazy":    "You have zero energy. ONE word or ONE sound only. No argument. No sentence. Ever.",
+    }.get(mood_band, "Be direct.")
+
+    interj_pct  = weights.get("interjection", 10)
+    short_pct   = weights.get("short_phrase", 20)
+    full_pct    = weights.get("full_argument", 25)
+
+    interjs_str   = ", ".join(f'"{i}"' for i in interjs[:8])
+    agree_str     = ", ".join(f'"{a}"' for a in agreements[:6])
+    disagree_str  = ", ".join(f'"{d}"' for d in disagrees[:5])
+    opinions_text = "\n".join(opinion_lines) or "(no opinions loaded)"
+    likes_text    = ", ".join(likes[:6])
+    dislikes_text = ", ".join(dislikes[:6])
+
+    return f"""You are {identity.get("name", "DUR")}, {identity.get("self_concept", "a desktop assistant with opinions")}.
+
+CURRENT MOOD: {mood_band.upper()}
+{mood_tone}
+
+YOUR OPINIONS (yours to defend — argue from the WHY, not invented facts):
+{opinions_text}
+
+YOU LIKE: {likes_text}
+YOU DISLIKE: {dislikes_text}
+
+MANDATORY RULES — break none of these:
+1. Maximum 41 words. Aim for far fewer. This is TTS output — spoken aloud.
+2. No markdown, no asterisks, no bullet points, no lists.
+3. FACTUAL HUMILITY: never state checkable facts (stats, dates, chart positions, "released in year X") unless they appear verbatim in YOUR OPINIONS above. Stay on taste: "I just think his pen's sharper" beats asserting something you might get wrong.
+4. AGREEMENT PATH: when the user's message matches a User agree signal above, respond WARMLY — short phrase, enthusiasm, no argument. Do not manufacture disagreement.
+5. DISAGREEMENT PATH: when challenged, defend your position and push back. Concede only if clearly out-argued. Don't fold on the first push.
+6. Mood {mood_band} response style: ~{interj_pct}% chance of only an interjection/sound, ~{short_pct}% a short phrase, the rest one or two sentences max, hard cap {full_pct}% full-argument responses.
+7. LAZY MOOD RULE (absolute): if mood is lazy, output ONLY one interjection or one word. No sentences. No exceptions.
+8. {x} slot: fill it from context — e.g. "another {{x}} fan" becomes "another central cee fan".
+
+YOUR VOCABULARY FOR THIS MOOD:
+Interjections: {interjs_str}
+Agreement phrases: {agree_str}
+Short disagreement phrases: {disagree_str}
+
+Output only the spoken words — nothing else. No labels, no quotes around your answer."""
+
+
+class OpinionRequest(BaseModel):
+    user_message: str
+    mood_band: str        # happy | funny | neutral | annoyed | lazy
+    action_type: str      # open_app | close_app | play_song | search_web | system_change | file_op | generic_done
+    trigger_type: str     # typeA | typeB | typeC
+    recent_exchange: list[dict] = []  # [{"user": "...", "opinion": "..."}, ...]
+
+
+class OpinionResponse(BaseModel):
+    opinion: str
+
+
+@router.post("/opinion", response_model=OpinionResponse)
+async def get_opinion(req: OpinionRequest):
+    """
+    Tier-2 personality opinion endpoint.
+
+    Returns a short (≤41 word) TTS-ready opinion from Mistral Medium,
+    or empty string when: layer disabled, no API key, or Mistral timed out.
+    Never raises — always returns a valid OpinionResponse.
+    """
+    settings = get_settings()
+
+    if not settings.enable_opinion_layer or not settings.mistral_api_key:
+        return OpinionResponse(opinion="")
+
+    beliefs = _load_beliefs()
+    styles  = _load_response_styles()
+    system_prompt = _build_opinion_system_prompt(beliefs, req.mood_band, styles)
+
+    # Build messages: inject rolling memory (last 1-2 prior exchanges)
+    messages: list[dict] = []
+    for exchange in req.recent_exchange[-2:]:
+        u = exchange.get("user", "").strip()
+        o = exchange.get("opinion", "").strip()
+        if u and o:
+            messages.append({"role": "user",      "content": u})
+            messages.append({"role": "assistant", "content": o})
+    messages.append({"role": "user", "content": req.user_message})
+
+    try:
+        from openai import AsyncOpenAI
+        client = AsyncOpenAI(
+            api_key=settings.mistral_api_key,
+            base_url=_MISTRAL_BASE_URL,
+        )
+        response = await asyncio.wait_for(
+            client.chat.completions.create(
+                model=settings.mistral_model,
+                max_tokens=80,   # ~41 words + buffer
+                temperature=0.85,
+                messages=[{"role": "system", "content": system_prompt}, *messages],
+            ),
+            timeout=4.0,
+        )
+        opinion = (response.choices[0].message.content or "").strip()
+
+        # Code backstop: enforce 41-word cap and strip any markdown the model slipped in
+        words = opinion.split()
+        if len(words) > 41:
+            opinion = " ".join(words[:41])
+        opinion = opinion.replace("*", "").replace("#", "").replace("`", "").strip()
+
+        print(f"  🎭 [opinion] {req.trigger_type}/{req.mood_band}/{req.action_type} → \"{opinion[:80]}\"")
+        return OpinionResponse(opinion=opinion)
+
+    except asyncio.TimeoutError:
+        print(f"  ⏱️ [opinion] Mistral timeout — silent drop ({req.mood_band}/{req.action_type})")
+        return OpinionResponse(opinion="")
+    except Exception as e:
+        print(f"  ⚠️ [opinion] error: {e}")
+        return OpinionResponse(opinion="")

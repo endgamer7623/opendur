@@ -1,14 +1,13 @@
-// Patched record_linux stub — adds missing method signatures for
-// record_platform_interface 1.5.0 (hasPermission {request} + startStream).
-// Only the Dart interface needs to compile; this code never runs on Windows.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
+
 import 'package:record_platform_interface/record_platform_interface.dart';
 
-const _fmediaBin = 'fmedia';
-const _pipeProcName = 'record_linux';
+const _parecordBin = 'parecord';
+const _ffmpegBin = 'ffmpeg';
 
 class RecordLinux extends RecordPlatform {
   static void registerWith() {
@@ -18,22 +17,29 @@ class RecordLinux extends RecordPlatform {
   RecordState _state = RecordState.stop;
   String? _path;
   StreamController<RecordState>? _stateStreamCtrl;
+  Process? _parecordProcess;
+  Process? _ffmpegProcess;
+  StreamController<List<int>>? _inputPcmController;
+  double _currentAmplitude = -160.0;
+  double _maxAmplitude = -160.0;
 
   @override
   Future<void> create(String recorderId) async {}
 
   @override
-  Future<void> dispose(String recorderId) {
-    _stateStreamCtrl?.close();
-    return stop(recorderId);
+  Future<void> dispose(String recorderId) async {
+    await _stateStreamCtrl?.close();
+    _stateStreamCtrl = null;
+    await stop(recorderId);
   }
 
   @override
   Future<Amplitude> getAmplitude(String recorderId) {
-    return Future.value(Amplitude(current: -160.0, max: -160.0));
+    return Future.value(
+      Amplitude(current: _currentAmplitude, max: _maxAmplitude),
+    );
   }
 
-  // Patched: added {bool request = true} named param for platform interface 1.5.0
   @override
   Future<bool> hasPermission(String recorderId, {bool request = true}) {
     return Future.value(true);
@@ -41,10 +47,11 @@ class RecordLinux extends RecordPlatform {
 
   @override
   Future<bool> isEncoderSupported(
-      String recorderId, AudioEncoder encoder) async {
+    String recorderId,
+    AudioEncoder encoder,
+  ) async {
     switch (encoder) {
       case AudioEncoder.aacLc:
-      case AudioEncoder.aacHe:
       case AudioEncoder.flac:
       case AudioEncoder.opus:
       case AudioEncoder.wav:
@@ -67,7 +74,7 @@ class RecordLinux extends RecordPlatform {
   @override
   Future<void> pause(String recorderId) async {
     if (_state == RecordState.record) {
-      await _callFMedia(['--globcmd=pause'], recorderId: recorderId);
+      _parecordProcess?.kill(ProcessSignal.sigstop);
       _updateState(RecordState.pause);
     }
   }
@@ -75,7 +82,7 @@ class RecordLinux extends RecordPlatform {
   @override
   Future<void> resume(String recorderId) async {
     if (_state == RecordState.pause) {
-      await _callFMedia(['--globcmd=unpause'], recorderId: recorderId);
+      _parecordProcess?.kill(ProcessSignal.sigcont);
       _updateState(RecordState.record);
     }
   }
@@ -87,60 +94,55 @@ class RecordLinux extends RecordPlatform {
     required String path,
   }) async {
     await stop(recorderId);
+    await _supportedOrThrow(recorderId, config);
+    _deleteFile(path);
 
-    final file = File(path);
-    if (file.existsSync()) await file.delete();
+    final args = _getParecordArgs(config, path: null, canEncode: false);
+    _parecordProcess = await Process.start(_parecordBin, args);
+    _startFfmpegWithAmplitudeMonitoring(config, _parecordProcess!, path);
 
-    final supported = await isEncoderSupported(recorderId, config.encoder);
-    if (!supported) {
-      throw Exception('${config.encoder} is not supported.');
-    }
-
-    String numChannels;
-    if (config.numChannels == 6) {
-      numChannels = '5.1';
-    } else if (config.numChannels == 8) {
-      numChannels = '7.1';
-    } else if (config.numChannels == 1 || config.numChannels == 2) {
-      numChannels = config.numChannels.toString();
-    } else {
-      throw Exception('${config.numChannels} config is not supported.');
-    }
-
-    await _callFMedia(
-      [
-        '--notui',
-        '--background',
-        '--record',
-        '--out=$path',
-        '--rate=${config.sampleRate}',
-        '--channels=$numChannels',
-        '--globcmd=listen',
-        '--gain=6.0',
-        if (config.device != null) '--dev-capture=${config.device!.id}',
-        ..._getEncoderSettings(config.encoder, config.bitRate),
-      ],
-      onStarted: () {
-        _path = path;
-        _updateState(RecordState.record);
-      },
-      consumeOutput: false,
-      recorderId: recorderId,
-    );
+    _path = path;
+    _updateState(RecordState.record);
   }
 
-  // Patched: added startStream stub for platform interface 1.5.0
   @override
   Future<Stream<Uint8List>> startStream(
-      String recorderId, RecordConfig config) async {
-    throw UnimplementedError('startStream is not supported on Linux.');
+    String recorderId,
+    RecordConfig config,
+  ) async {
+    await stop(recorderId);
+
+    final args = _getParecordArgs(config);
+    _parecordProcess = await Process.start(_parecordBin, args);
+
+    _updateState(RecordState.record);
+
+    return _parecordProcess!.stdout.map((list) {
+      final data = (list is Uint8List) ? list : Uint8List.fromList(list);
+      _calculateAmplitude(data);
+      return data;
+    });
   }
 
   @override
   Future<String?> stop(String recorderId) async {
     final path = _path;
-    await _callFMedia(['--globcmd=stop'], recorderId: recorderId);
-    await _callFMedia(['--globcmd=quit'], recorderId: recorderId);
+
+    await _inputPcmController?.close();
+    _inputPcmController = null;
+
+    _parecordProcess?.kill();
+    _parecordProcess = null;
+
+    if (_ffmpegProcess case final process?) {
+      await process.exitCode;
+      _ffmpegProcess = null;
+    }
+
+    _path = null;
+    _currentAmplitude = -160.0;
+    _maxAmplitude = -160.0;
+
     _updateState(RecordState.stop);
     return path;
   }
@@ -148,10 +150,7 @@ class RecordLinux extends RecordPlatform {
   @override
   Future<void> cancel(String recorderId) async {
     final path = await stop(recorderId);
-    if (path != null) {
-      final file = File(path);
-      if (file.existsSync()) file.deleteSync();
-    }
+    _deleteFile(path);
   }
 
   @override
@@ -161,12 +160,15 @@ class RecordLinux extends RecordPlatform {
     outStreamCtrl.stream
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .listen((chunk) { out.add(chunk); });
+        .listen((chunk) => out.add(chunk));
 
     try {
-      await _callFMedia(['--list-dev'],
-          recorderId: '', outStreamCtrl: outStreamCtrl);
-      return _listInputDevices(recorderId, out);
+      await _callPactl(
+        ['list', 'sources'],
+        recorderId: recorderId,
+        outStreamCtrl: outStreamCtrl,
+      );
+      return _parseInputDevices(out);
     } finally {
       outStreamCtrl.close();
     }
@@ -174,58 +176,77 @@ class RecordLinux extends RecordPlatform {
 
   @override
   Stream<RecordState> onStateChanged(String recorderId) {
-    _stateStreamCtrl ??= StreamController(
-      onCancel: () {
-        _stateStreamCtrl?.close();
-        _stateStreamCtrl = null;
-      },
-    );
+    _stateStreamCtrl ??= StreamController.broadcast();
     return _stateStreamCtrl!.stream;
   }
 
-  List<String> _getEncoderSettings(AudioEncoder encoder, int bitRate) {
+  void _deleteFile(String? path) {
+    if (path == null) return;
+    final file = File(path);
+    if (file.existsSync()) file.deleteSync();
+  }
+
+  Future<void> _supportedOrThrow(String recorderId, RecordConfig config) async {
+    final supported = await isEncoderSupported(recorderId, config.encoder);
+    if (!supported) throw Exception('${config.encoder} is not supported.');
+  }
+
+  List<String> _getParecordArgs(
+    RecordConfig config, {
+    String? path,
+    bool canEncode = false,
+  }) {
+    final numChannels = config.numChannels.clamp(1, 2);
+    return [
+      '--raw',
+      '--format=s16le',
+      '--rate=${config.sampleRate}',
+      '--channels=$numChannels',
+      '--latency-msec=100',
+      if (config.device != null) '--device=${config.device!.id}',
+      if (config.autoGain) '--property=auto_gain_control=1',
+      if (config.echoCancel) '--property=echo_cancellation=1',
+      if (config.noiseSuppress) '--property=noise_suppression=1',
+      if (canEncode) ...[
+        '--file-format=${config.encoder.name}',
+        if (path case final p?) p,
+      ],
+    ];
+  }
+
+  List<String> _getFfmpegEncoderSettings(
+      AudioEncoder encoder, String path, int bitRate) {
     switch (encoder) {
       case AudioEncoder.aacLc:
-        return ['--aac-profile=LC', ..._getAacQuality(bitRate)];
-      case AudioEncoder.aacHe:
-        return ['--aac-profile=HEv2', ..._getAacQuality(bitRate)];
-      case AudioEncoder.flac:
-        return ['--flac-compression=6', '--format=int16'];
-      case AudioEncoder.opus:
-        final rate = (bitRate ~/ 1000).clamp(6, 510);
-        return ['--opus.bitrate=$rate'];
+        return ['-c:a', 'aac', '-b:a', '${bitRate / 1000}k', path];
       case AudioEncoder.wav:
-        return [];
+        return ['-c:a', 'pcm_s16le', '-f', 'wav', path];
+      case AudioEncoder.flac:
+        return ['-c:a', 'flac', path];
+      case AudioEncoder.opus:
+        return ['-c:a', 'libopus', '-b:a', '${bitRate / 1000}k', path];
+      case AudioEncoder.pcm16bits:
+        return ['-c:a', 'copy', '-f', 's16le', path];
       default:
         return [];
     }
   }
 
-  List<String> _getAacQuality(int bitRate) {
-    final rate = bitRate ~/ 1000;
-    final quality = rate.clamp(8, 800).toInt();
-    return ['--aac-quality=$quality'];
-  }
-
-  Future<void> _callFMedia(
+  Future<void> _callPactl(
     List<String> arguments, {
     required String recorderId,
     StreamController<List<int>>? outStreamCtrl,
     VoidCallback? onStarted,
     bool consumeOutput = true,
   }) async {
-    final process = await Process.start(_fmediaBin, [
-      '--globcmd.pipe-name=$_pipeProcName$recorderId',
-      ...arguments,
-    ]);
-
-    if (onStarted != null) onStarted();
+    final process = await Process.start('pactl', arguments);
+    onStarted?.call();
 
     if (consumeOutput) {
       final out = outStreamCtrl ?? StreamController<List<int>>();
-      if (outStreamCtrl == null) out.stream.listen((event) {});
+      if (outStreamCtrl == null) out.stream.listen((_) {});
       final err = StreamController<List<int>>();
-      err.stream.listen((event) {});
+      err.stream.listen((_) {});
 
       await Future.wait([
         out.addStream(process.stdout),
@@ -237,58 +258,87 @@ class RecordLinux extends RecordPlatform {
     }
   }
 
-  Future<List<InputDevice>> _listInputDevices(
-    String recorderId,
-    List<String> out,
-  ) async {
+  List<InputDevice> _parseInputDevices(List<String> output) {
     final devices = <InputDevice>[];
-    var deviceLine = '';
+    String? currentDeviceId;
+    String? currentDeviceName;
 
-    void extract({String? secondLine}) {
-      if (deviceLine.isNotEmpty) {
-        final device = _extractDevice(deviceLine, secondLine: secondLine);
-        if (device != null) devices.add(device);
-        deviceLine = '';
+    for (final line in output) {
+      if (line.startsWith('Source #')) {
+        if (currentDeviceId != null && currentDeviceName != null) {
+          if (!currentDeviceName.startsWith('Monitor of')) {
+            devices.add(InputDevice(id: currentDeviceId, label: currentDeviceName));
+          }
+        }
+      } else if (line.trim().startsWith('node.name')) {
+        currentDeviceId = line.split('=')[1].trim();
+      } else if (line.trim().startsWith('Name:')) {
+        currentDeviceName = line.split(':')[1].trim();
+      } else if (line.trim().startsWith('Description:')) {
+        currentDeviceName = line.split(':')[1].trim();
       }
     }
 
-    var hasCaptureDevices = false;
-    for (var line in out) {
-      if (!hasCaptureDevices) {
-        hasCaptureDevices = (line == 'Capture:');
-        continue;
-      }
-      if (line.startsWith(RegExp(r'^device #'))) {
-        extract();
-        deviceLine = line;
-      } else if (line.startsWith(RegExp(r'^\s*Default Format:'))) {
-        extract(secondLine: line);
+    if (currentDeviceId != null && currentDeviceName != null) {
+      if (!currentDeviceName.startsWith('Monitor of')) {
+        devices.add(InputDevice(id: currentDeviceId, label: currentDeviceName));
       }
     }
-    extract();
+
     return devices;
-  }
-
-  InputDevice? _extractDevice(String firstLine, {String? secondLine}) {
-    final match =
-        RegExp(r'(?:.*device #)(\d+): (\w.+)').firstMatch(firstLine);
-    if (match == null || match.groupCount != 2) return null;
-
-    final id = match.group(1);
-    if (id == null) return null;
-
-    var label = match.group(2)!;
-    final index = label.indexOf(' - Default');
-    if (index != -1) label = label.substring(0, index);
-
-    return InputDevice(id: id, label: label);
   }
 
   void _updateState(RecordState state) {
     if (_state == state) return;
     _state = state;
-    if (_stateStreamCtrl?.hasListener ?? false) {
-      _stateStreamCtrl?.add(state);
+    if (_stateStreamCtrl case final controller? when controller.hasListener) {
+      controller.add(state);
     }
+  }
+
+  void _calculateAmplitude(Uint8List data) {
+    if (data.isEmpty) return;
+
+    double maxSample = 0;
+    for (int i = 0; i < data.length - 1; i += 2) {
+      int sample = data[i] | (data[i + 1] << 8);
+      if (sample > 32767) sample -= 65536;
+      final absSample = sample.abs().toDouble();
+      if (absSample > maxSample) maxSample = absSample;
+    }
+
+    if (maxSample > 0) {
+      _currentAmplitude = 20 * (log(maxSample / 32767.0) / ln10);
+    } else {
+      _currentAmplitude = -160.0;
+    }
+
+    if (_currentAmplitude > _maxAmplitude) _maxAmplitude = _currentAmplitude;
+  }
+
+  Future<void> _startFfmpegWithAmplitudeMonitoring(
+    RecordConfig config,
+    Process parecordProc,
+    String path,
+  ) async {
+    final numChannels = config.numChannels.clamp(1, 2);
+    final ffmpegArgs = [
+      '-f', 's16le',
+      '-ar', config.sampleRate.toString(),
+      '-ac', '$numChannels',
+      '-i', '-',
+      ..._getFfmpegEncoderSettings(config.encoder, path, config.bitRate),
+    ];
+
+    _ffmpegProcess = await Process.start(_ffmpegBin, ffmpegArgs);
+    _inputPcmController = StreamController<List<int>>();
+
+    parecordProc.stdout.listen((data) {
+      _calculateAmplitude(Uint8List.fromList(data));
+      final ctrl = _inputPcmController;
+      if (ctrl != null && !ctrl.isClosed) ctrl.add(data);
+    }, onDone: () => _inputPcmController?.close());
+
+    _inputPcmController!.stream.pipe(_ffmpegProcess!.stdin);
   }
 }

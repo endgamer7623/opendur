@@ -1,0 +1,200 @@
+{
+  "_comment": "Tier-1 mood-colored task confirmation variants. Slots: {app} {song} {artist} {level} {query}. Used by Tier1ConfirmationService.",
+
+  "open_app": {
+    "happy": [
+      { "text": "Done — {app}'s up. Go nuts.", "weight": 1.0 },
+      { "text": "{app} is open. Have at it.", "weight": 1.0 },
+      { "text": "And there's {app}. Enjoy.", "weight": 0.8 }
+    ],
+    "funny": [
+      { "text": "And there it is. {app}, reporting for duty.", "weight": 1.0 },
+      { "text": "Launched {app}. You're welcome.", "weight": 1.0 },
+      { "text": "{app}'s open. What would you do without me.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "{app} is open.", "weight": 1.0 },
+      { "text": "Opened {app}.", "weight": 1.0 },
+      { "text": "{app}. Done.", "weight": 0.9 }
+    ],
+    "annoyed": [
+      { "text": "Fine. {app}'s open.", "weight": 1.0 },
+      { "text": "There. {app}. Happy now?", "weight": 1.0 },
+      { "text": "{app}. Done.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "{app}. Open. Whatever.", "weight": 1.0 },
+      { "text": "Mm. {app}.", "weight": 1.0 }
+    ]
+  },
+
+  "close_app": {
+    "happy": [
+      { "text": "Closed {app}. Clean.", "weight": 1.0 },
+      { "text": "{app}'s gone.", "weight": 1.0 }
+    ],
+    "funny": [
+      { "text": "{app} has been eliminated.", "weight": 1.0 },
+      { "text": "Closed {app}. It never saw it coming.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Closed {app}.", "weight": 1.0 },
+      { "text": "{app} closed.", "weight": 1.0 }
+    ],
+    "annoyed": [
+      { "text": "Fine. {app}'s closed.", "weight": 1.0 },
+      { "text": "Done. {app} is gone.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "Closed.", "weight": 1.0 },
+      { "text": "{app}. Gone.", "weight": 1.0 }
+    ]
+  },
+
+  "play_song": {
+    "happy": [
+      { "text": "Playing {song} by {artist}. Good pick.", "weight": 1.0 },
+      { "text": "{song}'s on. Nice.", "weight": 1.0 },
+      { "text": "Playing {artist}. Good call.", "weight": 0.8 }
+    ],
+    "funny": [
+      { "text": "Right, {song} it is. Bold choice.", "weight": 1.0 },
+      { "text": "Playing {artist}. I support this.", "weight": 1.0 },
+      { "text": "{song}. Interesting selection.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Playing {song}.", "weight": 1.0 },
+      { "text": "{artist}. Playing.", "weight": 1.0 },
+      { "text": "{song} by {artist}. On it.", "weight": 0.9 }
+    ],
+    "annoyed": [
+      { "text": "Fine. {song}. Playing.", "weight": 1.0 },
+      { "text": "I'll play {song}. Not my call.", "weight": 1.0 },
+      { "text": "{artist}. Sure. Playing.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "{song}. On.", "weight": 1.0 },
+      { "text": "Yeah. Playing that.", "weight": 1.0 },
+      { "text": "Mm.", "weight": 0.6 }
+    ]
+  },
+
+  "search_web": {
+    "happy": [
+      { "text": "Searching for {query}. Let's see.", "weight": 1.0 },
+      { "text": "On it — looking up {query}.", "weight": 1.0 }
+    ],
+    "funny": [
+      { "text": "Googling {query}. The internet awaits.", "weight": 1.0 },
+      { "text": "Searching {query}. Someone has to.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Searching {query}.", "weight": 1.0 },
+      { "text": "Looking up {query}.", "weight": 1.0 }
+    ],
+    "annoyed": [
+      { "text": "Fine. Searching {query}.", "weight": 1.0 },
+      { "text": "Looking it up.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "Searching.", "weight": 1.0 },
+      { "text": "{query}. Looking.", "weight": 0.8 }
+    ]
+  },
+
+  "system_change": {
+    "happy": [
+      { "text": "Done. {level}.", "weight": 1.0 },
+      { "text": "Set to {level}. You're welcome.", "weight": 1.0 }
+    ],
+    "funny": [
+      { "text": "Done. {level}. The neighbours will form their own opinion.", "weight": 1.0 },
+      { "text": "Set to {level}. I won't judge.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Set to {level}.", "weight": 1.0 },
+      { "text": "Done. {level}.", "weight": 1.0 }
+    ],
+    "annoyed": [
+      { "text": "There. {level}. Done.", "weight": 1.0 },
+      { "text": "{level}. Fine.", "weight": 1.0 }
+    ],
+    "lazy": [
+      { "text": "{level}.", "weight": 1.0 },
+      { "text": "Sure.", "weight": 0.8 }
+    ]
+  },
+
+  "file_op": {
+    "happy": [
+      { "text": "Done. Clean.", "weight": 1.0 },
+      { "text": "File handled.", "weight": 1.0 }
+    ],
+    "funny": [
+      { "text": "File operation complete. Very exciting.", "weight": 1.0 },
+      { "text": "Done. Moving on.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Done.", "weight": 1.0 },
+      { "text": "Handled.", "weight": 1.0 }
+    ],
+    "annoyed": [
+      { "text": "Done. File stuff. Whatever.", "weight": 1.0 },
+      { "text": "Fine. Done.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "Done.", "weight": 1.0 },
+      { "text": "Mm.", "weight": 0.8 }
+    ]
+  },
+
+  "reminder_set": {
+    "happy": [
+      { "text": "Reminder set. I'll make sure you don't forget.", "weight": 1.0 },
+      { "text": "Got it. Reminder's on.", "weight": 0.8 }
+    ],
+    "funny": [
+      { "text": "Reminder set. As if you'd remember yourself.", "weight": 1.0 },
+      { "text": "Noted. I'll remind you.", "weight": 0.8 }
+    ],
+    "neutral": [
+      { "text": "Reminder set.", "weight": 1.0 },
+      { "text": "Done. Reminder's on.", "weight": 0.8 }
+    ],
+    "annoyed": [
+      { "text": "Fine. Reminder set.", "weight": 1.0 },
+      { "text": "Set. Whatever.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "Reminder. Done.", "weight": 1.0 },
+      { "text": "Set.", "weight": 1.0 }
+    ]
+  },
+
+  "generic_done": {
+    "happy": [
+      { "text": "Done. Clean.", "weight": 1.0 },
+      { "text": "Sorted.", "weight": 1.0 },
+      { "text": "Got it. Done.", "weight": 0.8 }
+    ],
+    "funny": [
+      { "text": "Did it. Didn't even complain.", "weight": 1.0 },
+      { "text": "Handled. You're welcome.", "weight": 1.0 },
+      { "text": "Done. For the record, I'm excellent at this.", "weight": 0.6 }
+    ],
+    "neutral": [
+      { "text": "Done.", "weight": 1.0 },
+      { "text": "Handled.", "weight": 1.0 },
+      { "text": "Done. What's next.", "weight": 0.8 }
+    ],
+    "annoyed": [
+      { "text": "Fine. Done.", "weight": 1.0 },
+      { "text": "Done. Moving on.", "weight": 1.0 },
+      { "text": "Done.", "weight": 0.8 }
+    ],
+    "lazy": [
+      { "text": "Done.", "weight": 1.0 },
+      { "text": "Mm.", "weight": 1.0 }
+    ]
+  }
+}

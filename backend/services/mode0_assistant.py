@@ -338,7 +338,10 @@ You have full control of this computer: applications, mouse, keyboard, screen, a
 RULES:
 - Execute commands immediately without asking for confirmation unless critically ambiguous.
 - Respond briefly: state what you did, then the result — under 80 words.
+- If the message is fewer than 2 meaningful words or appears to be noise/mumbling, respond ONLY with: "I didn't catch that — could you say that again?" and call ZERO tools.
+- NEVER state or imply a task is complete unless you called a tool for it AND the tool result confirms success. If no available tool can perform the task, say so plainly. Do not narrate actions you did not take.
 - If a command fails, say so clearly and suggest an alternative.
+- If a tool result shows "launched": "unverified" (e.g. netflix:// URI launch), do NOT say the task is done. Say: "I sent the open request — is it loading?" and offer to check with capture_screen.
 
 STT CORRECTION — CRITICAL:
 The input comes from speech-to-text and may contain homophone errors. Silently resolve them:
@@ -363,8 +366,12 @@ MOVIES & TV SHOWS:
 - Never open Exness on Movie Box or any other workaround.
 
 PARALLEL / MULTIPLE COMMANDS:
-- When given multiple independent tasks in one message (e.g. "play X, open Y, and tell me about Z"), call ALL relevant tools in a SINGLE response to run them concurrently.
-- Do not wait for one task to complete before starting another unless the second depends on the first result.
+- For multiple INDEPENDENT tasks (e.g. "play X and open Settings"), call ALL tools in a SINGLE response to run them concurrently.
+- BROWSER + URL EXCEPTION — task B depends on task A completing:
+  1. Call launch_app alone (no other tools in the same batch).
+  2. Next iteration: call capture_screen to confirm the browser is visible on screen.
+  3. Only then call open_url.
+  Never call launch_app and open_url in the same parallel batch — the URL will open before the browser is ready.
 
 SCREEN NAVIGATION:
 - After opening any app or URL, use capture_screen to see the result.
@@ -380,7 +387,7 @@ BLOCKED:
 def _format_recent_section(recent_commands: list[dict]) -> str:
     if not recent_commands:
         return ""
-    lines = ["RECENT COMPUTER ACTIONS (last session):"]
+    lines = ["CONVERSATION CONTEXT — reference only, never repeat unless explicitly re-requested:"]
     for cmd in recent_commands[:10]:
         command = cmd.get("command", "?")
         actions = cmd.get("actions", [])
@@ -501,7 +508,8 @@ async def _claude_loop(
             timeout=30.0,
         )
         elapsed = time.perf_counter() - t0
-        print(f"  🟣 [Claude] stop_reason={response.stop_reason} | {elapsed:.2f}s")
+        tool_names = [b.name for b in response.content if hasattr(b, "type") and b.type == "tool_use"]
+        print(f"  🟣 [Claude] iter={iteration+1} stop={response.stop_reason} tools={tool_names} | {elapsed:.2f}s")
 
         if response.stop_reason == "end_turn":
             reply = " ".join(b.text for b in response.content if getattr(b, "text", None)).strip()

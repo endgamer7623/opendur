@@ -8,6 +8,8 @@ Quota routing logic is in services/quota_service.py.
 """
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, Depends, UploadFile, File
 
 from core.dependencies import get_current_uid
@@ -15,6 +17,25 @@ from services.whisper_service import transcribe as whisper_transcribe
 from services.quota_service import should_use_cloud_stt, decrement, status as quota_status
 
 router = APIRouter(prefix="/transcribe", tags=["transcribe"])
+
+# Backstop noise filter — catches pure filler strings that Whisper sometimes
+# returns for mumbles (e.g. "um", "uh uh", "mmm").  Allows repetition so
+# "um uh um" is caught as well as a single "uh".
+# Word-count judgment is owned by the Flutter client (voice_service.dart
+# _isMeaningfulTranscript); this layer only catches the trivially obvious.
+_FILLER_RE = re.compile(
+    r'^[\s\W]*((um+|uh+|hmm+|mm+|ah+|oh+|er+)[\s.,!?]*)+$',
+    re.IGNORECASE,
+)
+
+
+def _is_noise(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    if _FILLER_RE.match(stripped):
+        return True
+    return False
 
 
 @router.post("/audio")
@@ -39,6 +60,9 @@ async def transcribe_audio(
             from services.google_ai_service import google_transcribe
             text = await google_transcribe(audio_bytes)
             remaining = decrement(1)
+            if _is_noise(text):
+                print(f"  🔇 [transcribe] Noise transcript filtered (Google STT): '{text[:40]}'")
+                return {"text": "", "engine": "google_gemini"}
             print(f"  ✅ [transcribe] Google STT ✓ | quota now {remaining}")
             return {"text": text, "engine": "google_gemini"}
         except Exception as e:
@@ -50,6 +74,9 @@ async def transcribe_audio(
 
     # Local fallback
     text = await whisper_transcribe(audio_bytes)
+    if _is_noise(text):
+        print(f"  🔇 [transcribe] Noise transcript filtered: '{text[:40]}'")
+        return {"text": "", "engine": "whisper"}
     return {"text": text, "engine": "whisper"}
 
 

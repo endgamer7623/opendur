@@ -119,16 +119,39 @@ class _WeatherBody extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        // Animated Lottie icon with emoji fallback
+        // Animated Lottie icon — emoji shown while loading and on error.
+        // ClipRect stops overshooting phone_portrait animation elements
+        // from bleeding outside the 48×48 box.
+        // phone_portrait Lotties have a tall viewport (≈360×800).
+        // fitWidth scales to fill 48px wide; ClipRect crops the extra height.
+        // Alignment.center shows the middle of the composition where the
+        // main graphic sits.
         SizedBox(
-          width: 42,
-          height: 42,
-          child: Lottie.network(
-            weather.lottieUrl,
-            fit: BoxFit.contain,
-            repeat: true,
-            errorBuilder: (_, __, ___) =>
-                Text(weather.emoji, style: const TextStyle(fontSize: 26)),
+          width: 48,
+          height: 48,
+          child: ClipRect(
+            child: Align(
+              alignment: Alignment.center,
+              child: Lottie.network(
+                weather.lottieUrl,
+                width: 48,
+                fit: BoxFit.fitWidth,
+                repeat: true,
+                frameBuilder: (ctx, child, composition) {
+                  if (composition == null) {
+                    return Center(
+                      child: Text(weather.emoji,
+                          style: const TextStyle(fontSize: 28)),
+                    );
+                  }
+                  return child;
+                },
+                errorBuilder: (ctx, e, st) => Center(
+                  child: Text(weather.emoji,
+                      style: const TextStyle(fontSize: 28)),
+                ),
+              ),
+            ),
           ),
         ),
         const SizedBox(width: 8),

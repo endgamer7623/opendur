@@ -123,18 +123,44 @@ def launch_app(name: str) -> dict[str, Any]:
 
     try:
         if _is_uri(target):
+            # URI handlers (ms-settings:, netflix:, etc.) delegate to the shell.
+            # There is no reliable way to verify the handler actually opened something,
+            # so return "unverified" — the LLM is instructed to say "is it loading?"
+            # rather than asserting success.
             os.startfile(target)
-            method = "startfile"
+            print(f"  🖥️  [ComputerService] launched '{target}' via startfile (unverified)")
+            return {"launched": "unverified", "app": target, "method": "startfile",
+                    "note": "URI handler invoked — cannot verify if app opened"}
         else:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 target,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 shell=True,
             )
-            method = "popen"
-        print(f"  🖥️  [ComputerService] launched '{target}' via {method}")
-        return {"launched": True, "app": target, "method": method, "error": None}
+            # Wait 250 ms then check process list. psutil name-matching is a heuristic:
+            # Electron / store apps whose running exe differs from the launch target
+            # fall through to "assume launched" (info-logged, not hard-failed).
+            time.sleep(0.25)
+            try:
+                import psutil
+                app_lower = os.path.basename(target).lower().replace(".exe", "")
+                running = any(
+                    app_lower in (p.info.get("name") or "").lower()
+                    for p in psutil.process_iter(["name"])
+                )
+            except Exception:
+                running = True  # psutil unavailable — assume launched
+
+            if not running and proc.poll() is not None:
+                err = f"Process exited immediately (code {proc.returncode})"
+                print(f"  ⚠️  [ComputerService] launch_app: '{app_lower}' not found after 250ms — {err}")
+                return {"launched": False, "app": target, "method": "popen", "error": err}
+            if not running:
+                print(f"  ℹ️  [ComputerService] launch_app: '{app_lower}' not in process list "
+                      f"(may be store/Electron app) — assuming launched")
+            print(f"  🖥️  [ComputerService] launched '{target}' via popen")
+            return {"launched": True, "app": target, "method": "popen", "error": None}
     except FileNotFoundError:
         err = f"'{target}' not found on this system."
         print(f"  🖥️  [ComputerService] FileNotFoundError: {err}")

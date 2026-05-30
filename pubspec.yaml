@@ -83,6 +83,10 @@ dependencies:
   # Screen resolution / DPI detection (wallpaper mode layout)
   screen_retriever: ^0.1.9
 
+  # Win32 FFI bindings — used by BackgroundSensorService for GetPixel sampling
+  win32: ^5.15.0
+  ffi: ^2.1.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -96,6 +100,12 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
+  assets:
+    - assets/personality_lines.json
+    - assets/persona_beliefs.json
+    - assets/response_styles.json
+    - assets/task_confirmations.json
+
 flutter_launcher_icons:
   android: true
   ios: true
@@ -105,10 +115,9 @@ flutter_launcher_icons:
   web:
     generate: false
 
-# record_linux 0.7.2 doesn't implement the record_platform_interface 1.5.0
-# signatures (hasPermission {request} + startStream). Override with a patched
-# local stub — the Linux code never runs on Windows, it just needs to compile.
+# record_linux 0.7.2 doesn't implement record_platform_interface 1.5.0
+# signatures (hasPermission {request} + startStream). Patched local stub
+# compiles but never runs on Windows.
 dependency_overrides:
   record_linux:
     path: local_packages/record_linux
-

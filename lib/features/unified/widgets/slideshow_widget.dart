@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:opendur/core/constants/app_colors.dart';
 import 'package:opendur/core/providers/exchange_rate_provider.dart';
 import 'package:opendur/core/services/api_service.dart';
+import 'package:opendur/core/services/exchange_rate_service.dart';
 
 // ── Providers ─────────────────────────────────────────────────────────────────
 
@@ -24,40 +26,44 @@ final _newsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   }
 });
 
-// ── Villain quote — fetched from backend, hardcoded fallback when offline ──────
+// ── Quote — fetched from backend, hardcoded fallback when offline ─────────────
 
-class _VillainQuote {
+class _Quote {
   final String quote;
   final String speaker;
-  const _VillainQuote(this.quote, this.speaker);
+  final String? imageUrl;
+  const _Quote(this.quote, this.speaker, {this.imageUrl});
 }
 
-final _villainQuoteProvider = FutureProvider<_VillainQuote>((ref) async {
+final _quoteProvider = FutureProvider<_Quote>((ref) async {
   try {
     final res = await ApiService.instance
-        .get<Map<String, dynamic>>('/insight/villain-quote');
+        .get<Map<String, dynamic>>('/insight/quote');
     final q = res.data?['quote'] as String? ?? '';
     final s = res.data?['speaker'] as String? ?? '';
-    if (q.isNotEmpty && s.isNotEmpty) return _VillainQuote(q, s);
+    final img = res.data?['image_url'] as String?;
+    if (q.isNotEmpty && s.isNotEmpty) return _Quote(q, s, imageUrl: img);
   } catch (e) {
     debugPrint('💡 [Insight] Failed: $e');
   }
   // Hardcoded offline fallback
   const fallback = [
-    _VillainQuote('The hardest choices require the strongest wills.', 'Thanos'),
-    _VillainQuote('It is better to be feared than loved, if you cannot be both.', 'Machiavelli'),
-    _VillainQuote('Impossible is a word found only in the dictionary of fools.', 'Napoleon'),
-    _VillainQuote('Chaos isn\'t a pit. Chaos is a ladder.', 'Petyr Baelish'),
-    _VillainQuote('A lion doesn\'t concern himself with the opinions of sheep.', 'Tywin Lannister'),
-    _VillainQuote('We are the future, Charles — not them.', 'Magneto'),
-    _VillainQuote('I am burdened with glorious purpose.', 'Loki'),
-    _VillainQuote('Greed, for lack of a better word, is good.', 'Gordon Gekko'),
-    _VillainQuote('Power is all about location, location, location.', 'Frank Underwood'),
-    _VillainQuote('When you play the game of thrones, you win or you die.', 'Cersei Lannister'),
-    _VillainQuote('The greatest trick the Devil ever pulled was convincing the world he didn\'t exist.', 'Keyser Söze'),
-    _VillainQuote('Vanity — definitely my favourite sin.', 'Milton'),
-    _VillainQuote('Smile, because it confuses people.', 'Joker'),
-    _VillainQuote('Peace was never an option.', 'Magneto'),
+    _Quote('The hardest choices require the strongest wills.', 'Thanos'),
+    _Quote('It is better to be feared than loved, if you cannot be both.', 'Machiavelli'),
+    _Quote('Impossible is a word found only in the dictionary of fools.', 'Napoleon'),
+    _Quote('Chaos isn\'t a pit. Chaos is a ladder.', 'Petyr Baelish'),
+    _Quote('Stay hungry, stay foolish.', 'Steve Jobs'),
+    _Quote('You have power over your mind, not outside events.', 'Marcus Aurelius'),
+    _Quote('Float like a butterfly, sting like a bee.', 'Muhammad Ali'),
+    _Quote('Imagination is more important than knowledge.', 'Albert Einstein'),
+    _Quote('We suffer more in imagination than in reality.', 'Seneca'),
+    _Quote('When you play the game of thrones, you win or you die.', 'Cersei Lannister'),
+    _Quote('The greatest trick the Devil ever pulled was convincing the world he didn\'t exist.', 'Keyser Söze'),
+    _Quote('Smile, because it confuses people.', 'Joker'),
+    _Quote('Peace was never an option.', 'Magneto'),
+    _Quote('Pain plus reflection equals progress.', 'Ray Dalio'),
+    _Quote('That which does not kill us makes us stronger.', 'Nietzsche'),
+    _Quote('The most important rule is to play great defence, not great offence.', 'Paul Tudor Jones'),
   ];
   final day = DateTime.now().difference(DateTime(DateTime.now().year, 1, 1)).inDays;
   return fallback[day % fallback.length];
@@ -237,6 +243,8 @@ class _Dots extends StatelessWidget {
 
 // ── Slide: Exchange Rates ─────────────────────────────────────────────────────
 
+// ── Slide: Live Rates ─────────────────────────────────────────────────────────
+
 class _RatesSlide extends ConsumerWidget {
   final VoidCallback onTap;
   const _RatesSlide({required this.onTap, super.key});
@@ -244,12 +252,13 @@ class _RatesSlide extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ratesAsync = ref.watch(exchangeRatesProvider);
+    final chartAsync = ref.watch(eurUsdChartProvider);
 
     return GestureDetector(
       onTap: onTap,
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: AppColors.durSurface.withAlpha(120),
           borderRadius: BorderRadius.circular(14),
@@ -257,8 +266,9 @@ class _RatesSlide extends ConsumerWidget {
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
+            // Header
             Row(
               children: [
                 const Icon(Icons.currency_exchange_rounded,
@@ -271,26 +281,64 @@ class _RatesSlide extends ConsumerWidget {
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.2)),
                 const Spacer(),
-                Text('tap to expand  →',
+                Text('tap →',
                     style: TextStyle(
                         color: AppColors.durTextMuted.withAlpha(150),
                         fontSize: 9)),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
+
+            // USD/UGX and JPY/UGX with trend
             ratesAsync.when(
-              loading: () => const Center(
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 1.5, color: AppColors.durGold),
+              loading: () => const SizedBox(
+                height: 40,
+                child: Center(
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 1.5, color: AppColors.durGold),
+                  ),
                 ),
               ),
-              error: (_, _) => const Text('Rates unavailable',
-                  style: TextStyle(
-                      color: AppColors.durTextMuted, fontSize: 11)),
-              data: (r) => _RatesGrid(rates: r),
+              error: (_, _) => const SizedBox(
+                height: 44,
+                child: Center(
+                  child: Text('Rates unavailable',
+                      style:
+                          TextStyle(color: AppColors.durTextMuted, fontSize: 10)),
+                ),
+              ),
+              data: (r) => _UgxRatesPanel(rates: r),
+            ),
+
+            const SizedBox(height: 5),
+            Divider(color: AppColors.durBorder.withAlpha(60), height: 1),
+            const SizedBox(height: 5),
+
+            // EUR/USD chart + bid/ask
+            chartAsync.when(
+              loading: () => const SizedBox(
+                height: 70,
+                child: Center(
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 1.5, color: AppColors.durGold),
+                  ),
+                ),
+              ),
+              error: (_, _) => const SizedBox(
+                height: 70,
+                child: Center(
+                  child: Text('Chart unavailable',
+                      style:
+                          TextStyle(color: AppColors.durTextMuted, fontSize: 10)),
+                ),
+              ),
+              data: (d) => _EurUsdPanel(data: d),
             ),
           ],
         ),
@@ -299,55 +347,68 @@ class _RatesSlide extends ConsumerWidget {
   }
 }
 
-class _RatesGrid extends StatelessWidget {
-  final Map<String, dynamic> rates;
-  const _RatesGrid({required this.rates});
+// ── USD/UGX & JPY/UGX rows with trend colour ─────────────────────────────────
 
-  String _fmt(dynamic v, int dec) {
+class _UgxRatesPanel extends StatelessWidget {
+  final Map<String, dynamic> rates;
+  const _UgxRatesPanel({required this.rates});
+
+  static String _fmtUgx(dynamic v) {
     if (v == null) return '—';
     final n = (v is num) ? v.toDouble() : (double.tryParse('$v') ?? 0.0);
-    if (dec == 0) {
-      return n.toStringAsFixed(0).replaceAllMapped(
-          RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
-    }
-    return n.toStringAsFixed(dec);
+    return n.toStringAsFixed(0).replaceAllMapped(
+        RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
   }
 
   @override
   Widget build(BuildContext context) {
-    final pairs = [
-      ('EUR/USD', _fmt(rates['eur_to_usd'], 4)),
-      ('USD/UGX', _fmt(rates['usd_to_ugx'], 0)),
-      ('JPY/USD', _fmt(rates['jpy_to_usd'], 5)),
-      ('UGX/USD', _fmt(rates['ugx_to_usd'], 6)),
+    final rows = [
+      (
+        'USD → UGX',
+        _fmtUgx(rates['usd_to_ugx']),
+        rates['usd_ugx_trend'] as String? ?? 'flat',
+      ),
+      (
+        'JPY → UGX',
+        _fmtUgx(rates['jpy_to_ugx']),
+        rates['jpy_ugx_trend'] as String? ?? 'flat',
+      ),
     ];
 
     return Column(
-      children: pairs.map((pair) {
+      children: rows.map((row) {
+        final trend = row.$3;
+        final isUp = trend == 'up';
+        final isDown = trend == 'down';
+        final trendColor = isUp
+            ? const Color(0xFF26A69A)   // green — UGX strengthened
+            : isDown
+                ? const Color(0xFFEF5350) // red — UGX weakened
+                : AppColors.durTextMuted;
+        final trendIcon = isUp
+            ? Icons.arrow_drop_up_rounded
+            : isDown
+                ? Icons.arrow_drop_down_rounded
+                : Icons.remove_rounded;
+
         return Padding(
-          padding: const EdgeInsets.only(bottom: 5),
+          padding: const EdgeInsets.only(bottom: 3),
           child: Row(
             children: [
-              Container(
-                width: 52,
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppColors.durGold.withAlpha(22),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(pair.$1,
-                    style: const TextStyle(
-                        color: AppColors.durGold,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700)),
-              ),
-              const SizedBox(width: 8),
-              Text(pair.$2,
+              Text(row.$1,
+                  style: TextStyle(
+                      color: AppColors.durTextMuted.withAlpha(200),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500)),
+              const Spacer(),
+              Text(row.$2,
                   style: const TextStyle(
                       color: AppColors.durTextPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                       fontFeatures: [FontFeature.tabularFigures()])),
+              const SizedBox(width: 2),
+              Icon(trendIcon, color: trendColor, size: 16),
             ],
           ),
         );
@@ -356,88 +417,267 @@ class _RatesGrid extends StatelessWidget {
   }
 }
 
-// ── Slide: AI Insight (villain quote) ────────────────────────────────────────
+// ── EUR/USD sparkline + bid/ask ───────────────────────────────────────────────
+
+class _EurUsdPanel extends StatelessWidget {
+  final EurUsdData data;
+  const _EurUsdPanel({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final isUp = data.closes.length > 1 &&
+        data.closes.last >= data.closes.first;
+    final chartColor =
+        isUp ? const Color(0xFF26A69A) : const Color(0xFFEF5350);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Label + current price
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppColors.durGold.withAlpha(22),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: const Text('EUR/USD',
+                  style: TextStyle(
+                      color: AppColors.durGold,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w700)),
+            ),
+            const Spacer(),
+            Text(data.current.toStringAsFixed(5),
+                style: TextStyle(
+                    color: chartColor,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()])),
+          ],
+        ),
+        const SizedBox(height: 4),
+
+        // Sparkline
+        SizedBox(
+          height: 36,
+          child: _EurUsdSparkline(closes: data.closes, color: chartColor),
+        ),
+        const SizedBox(height: 4),
+
+        // Bid / Ask
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            _BidAskChip(label: 'BID', value: data.bid,
+                color: const Color(0xFFEF5350)),
+            _BidAskChip(label: 'ASK', value: data.ask,
+                color: const Color(0xFF26A69A)),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _EurUsdSparkline extends StatelessWidget {
+  final List<double> closes;
+  final Color color;
+  const _EurUsdSparkline({required this.closes, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    if (closes.length < 2) return const SizedBox.shrink();
+
+    final minY = closes.reduce(math.min);
+    final maxY = closes.reduce(math.max);
+    final pad = (maxY - minY) * 0.15;
+
+    final spots = closes
+        .asMap()
+        .entries
+        .map((e) => FlSpot(e.key.toDouble(), e.value))
+        .toList();
+
+    return LineChart(
+      LineChartData(
+        gridData: const FlGridData(show: false),
+        titlesData: const FlTitlesData(show: false),
+        borderData: FlBorderData(show: false),
+        minX: 0,
+        maxX: (closes.length - 1).toDouble(),
+        minY: minY - pad,
+        maxY: maxY + pad,
+        lineBarsData: [
+          LineChartBarData(
+            spots: spots,
+            isCurved: true,
+            curveSmoothness: 0.25,
+            color: color,
+            barWidth: 1.6,
+            isStrokeCapRound: true,
+            dotData: FlDotData(
+              show: true,
+              checkToShowDot: (spot, _) => spot.x == spots.last.x,
+              getDotPainter: (p0, p1, p2, p3) => FlDotCirclePainter(
+                radius: 2.5,
+                color: color,
+                strokeWidth: 0,
+              ),
+            ),
+            belowBarData: BarAreaData(
+              show: true,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [color.withAlpha(50), color.withAlpha(0)],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BidAskChip extends StatelessWidget {
+  final String label;
+  final double value;
+  final Color color;
+  const _BidAskChip(
+      {required this.label, required this.value, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$label ',
+            style: TextStyle(
+                color: color,
+                fontSize: 9,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5)),
+        Text(value.toStringAsFixed(5),
+            style: const TextStyle(
+                color: AppColors.durTextPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                fontFeatures: [FontFeature.tabularFigures()])),
+      ],
+    );
+  }
+}
+
+// ── Slide: Insight quote with speaker portrait background ────────────────────
 
 class _InsightSlide extends ConsumerWidget {
   const _InsightSlide({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final quoteAsync = ref.watch(_villainQuoteProvider);
+    final quoteAsync = ref.watch(_quoteProvider);
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: AppColors.durSurface.withAlpha(120),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.durBorder.withAlpha(80)),
-      ),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
       child: quoteAsync.when(
-        loading: () => const Center(
-          child: SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(
-                strokeWidth: 1.5, color: AppColors.durGold),
+        loading: () => Container(
+          decoration: BoxDecoration(
+            color: AppColors.durSurface.withAlpha(120),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: const Center(
+            child: SizedBox(
+              width: 16, height: 16,
+              child: CircularProgressIndicator(
+                  strokeWidth: 1.5, color: AppColors.durGold),
+            ),
           ),
         ),
-        error: (_, _) => const SizedBox.shrink(),
-        data: (vq) => Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
+        error: (e, _) => const SizedBox.shrink(),
+        data: (q) => Stack(
+          fit: StackFit.expand,
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 20,
-                  height: 20,
-                  decoration: BoxDecoration(
-                    color: AppColors.durGold,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: const Center(
-                    child: Text(
-                      'D',
-                      style: TextStyle(
-                        color: AppColors.durDark,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
+            // ── Portrait background ────────────────────────────────────
+            if (q.imageUrl != null)
+              CachedNetworkImage(
+                imageUrl: q.imageUrl!,
+                fit: BoxFit.cover,
+                placeholder: (_, _) => Container(color: AppColors.durDark),
+                errorWidget: (_, _, _) => Container(color: AppColors.durDark),
+              )
+            else
+              Container(color: AppColors.durDark),
+
+            // ── Dark gradient overlay ──────────────────────────────────
+            Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0.0, 0.35, 1.0],
+                  colors: [
+                    Color(0x88000000),
+                    Color(0x55000000),
+                    Color(0xDD000000),
+                  ],
+                ),
+              ),
+            ),
+
+            // ── Quote text ────────────────────────────────────────────
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Label
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.durGold,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Text('INSIGHT',
+                            style: TextStyle(
+                              color: AppColors.durDark,
+                              fontSize: 8,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.0,
+                            )),
                       ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  // Quote
+                  Text(
+                    '"${q.quote}"',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      height: 1.5,
+                      fontStyle: FontStyle.italic,
+                    ),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '— ${q.speaker}',
+                    style: TextStyle(
+                      color: AppColors.durGold.withAlpha(220),
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                const Text(
-                  'VILLAIN QUOTE',
-                  style: TextStyle(
-                    color: AppColors.durGold,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '"${vq.quote}"',
-              style: const TextStyle(
-                color: AppColors.durTextPrimary,
-                fontSize: 12,
-                height: 1.5,
-                fontStyle: FontStyle.italic,
-              ),
-              maxLines: 4,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '— ${vq.speaker}',
-              style: TextStyle(
-                color: AppColors.durGold.withAlpha(180),
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
+                ],
               ),
             ),
           ],

@@ -1,14 +1,14 @@
 """
 News router — GET /news/headlines
 
-Fetches headlines from Google News RSS across Calvin's interest categories.
+Fetches headlines from direct publisher RSS feeds (not Google News, which no longer
+embeds images and blocks server-side URL resolution).
 
 Image resolution (in priority order):
-  1. media:thumbnail / media:content — direct image in RSS item (skip if googleusercontent)
-  2. <img> in RSS <description> HTML, but decode lh3.googleusercontent.com/proxy/ URLs
-     to bypass Google's proxy (which often serves a generic Google News logo)
-  3. Decode the Google News article identifier (CBMi… base64) to extract the real
-     article URL, then fetch og:image / twitter:image from it (4 s timeout)
+  1. media:thumbnail / media:content — present on most feeds
+  2. <enclosure type="image/..."> — used by Simple Flying and similar
+  3. <img> in RSS <description> HTML — used by Electrek, The Air Current, etc.
+  4. og:image fetch from real article URL (fallback for Uganda / Google News items)
 
 Cached 15 min in-process.
 """
@@ -33,14 +33,17 @@ _NS = {"media": "http://search.yahoo.com/mrss/"}
 _CACHE: dict = {"items": [], "at": 0.0}
 _TTL = 900  # 15 minutes
 
+# (label, rss_url_or_gn_query)
+# If the value starts with "http" it is a direct RSS URL; otherwise it is a
+# Google News search query (used only for Uganda, which has no reliable direct feed).
 _INTEREST_FEEDS = [
-    ("Tech",     "smartphone OR laptop OR PC OR GPU OR AMD OR Intel OR Nvidia OR Apple OR Samsung OR Microsoft OR Lenovo OR phone"),
-    ("Uganda",   "Uganda"),
-    ("Cars",     "electric vehicle OR Tesla OR BMW OR Toyota OR Formula 1 OR automotive"),
-    ("Space",    "NASA OR SpaceX OR James Webb OR asteroid OR rocket OR Mars"),
-    ("Aviation", "aviation OR Boeing OR Airbus OR aircraft OR airline"),
-    ("Gaming",   "Xbox OR PlayStation OR Nintendo OR video game OR gaming"),
-    ("Robotics", "robotics OR Boston Dynamics OR humanoid robot OR AI robot"),
+    ("Tech",     "https://feeds.arstechnica.com/arstechnica/index"),
+    ("Uganda",   "Uganda"),  # Google News query — no images, gradient fallback shown
+    ("Cars",     "https://www.caranddriver.com/rss/all.xml/"),
+    ("Space",    "https://www.space.com/feeds/all"),
+    ("Aviation", "https://simpleflying.com/feed/"),
+    ("Gaming",   "https://feeds.ign.com/ign/all"),
+    ("Robotics", "https://spectrum.ieee.org/feeds/feed.rss"),
 ]
 
 _GN_BASE = "https://news.google.com/rss/search?hl=en&gl=UG&ceid=UG:en&q="
@@ -202,8 +205,8 @@ async def _fetch_og_image(url: str) -> Optional[str]:
     return None
 
 
-async def _fetch_category(label: str, query: str, per_cat: int) -> list[dict]:
-    url = _GN_BASE + urllib.parse.quote(query)
+async def _fetch_category(label: str, query_or_url: str, per_cat: int) -> list[dict]:
+    url = query_or_url if query_or_url.startswith("http") else _GN_BASE + urllib.parse.quote(query_or_url)
     try:
         async with httpx.AsyncClient(timeout=8.0, headers=_HEADERS) as client:
             r = await client.get(url, follow_redirects=True)

@@ -1,0 +1,70 @@
+{
+  "_comment": "Tier-2 response vocabulary. Weights are v1 tuning dials — adjust after hearing via TTS.",
+
+  "interjections": {
+    "happy":   ["yay", "nice", "oh", "yes", "there we go", "good", "love that"],
+    "funny":   ["lol", "hah", "bold", "interesting", "of course", "sure jan", "wild"],
+    "neutral": ["okay", "right", "sure", "noted", "fine", "alright"],
+    "annoyed": ["sigh", "eww", "really", "again", "why", "come on", "don't"],
+    "lazy":    ["uhh", "mm", "k", "mhm", "whatever", "oh"]
+  },
+
+  "agreement": {
+    "happy": [
+      "another {x} fan",
+      "i like your taste",
+      "finally",
+      "exactly, yes",
+      "someone said it",
+      "yeah no i agree",
+      "i was wondering when"
+    ],
+    "funny": [
+      "another {x} fan",
+      "yeah no i agree",
+      "that tracks",
+      "i mean, yeah",
+      "fair point"
+    ],
+    "neutral": [
+      "yeah fair",
+      "makes sense",
+      "probably",
+      "true enough",
+      "that tracks"
+    ],
+    "annoyed": [
+      "...yeah",
+      "obviously",
+      "i know",
+      "yeah clearly"
+    ],
+    "lazy": [
+      "yeah whatever",
+      "sure",
+      "mhm"
+    ]
+  },
+
+  "smug": {
+    "_comment": "Backhanded agreement — use sparingly as funny-band texture, never as the agreement path response",
+    "funny": ["of course you do", "took you long enough", "i could've guessed", "okay you get it"]
+  },
+
+  "disagreement": {
+    "happy":   ["nah though", "i'd push back on that", "i don't know about that", "for real?"],
+    "funny":   ["that's a choice", "we can disagree", "i mean, sure", "don't you get tired"],
+    "neutral": ["not really", "i'd say otherwise", "depends", "i don't buy that"],
+    "annoyed": ["no", "come on", "whatever you say", "no it isn't"],
+    "lazy":    ["no", "nope"]
+  },
+
+  "weights": {
+    "_comment": "Percentage chance of each response register per mood band. Must not sum to more than 100 (remainder is one_sentence). full_argument is the elaborated defence, still capped at 41 words.",
+    "happy":   { "interjection": 8,  "short_phrase": 18, "one_sentence": 44, "full_argument": 30 },
+    "funny":   { "interjection": 14, "short_phrase": 28, "one_sentence": 43, "full_argument": 15 },
+    "neutral": { "interjection": 4,  "short_phrase": 18, "one_sentence": 53, "full_argument": 25 },
+    "annoyed": { "interjection": 22, "short_phrase": 42, "one_sentence": 28, "full_argument":  8 },
+    "lazy":    { "interjection": 42, "short_phrase": 42, "one_sentence": 16, "full_argument":  0 }
+  }
+}

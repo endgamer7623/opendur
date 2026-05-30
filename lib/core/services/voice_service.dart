@@ -420,7 +420,7 @@ class VoiceService {
 
     if (!_isListening) return; // stopListening() was called during transcription
 
-    if (transcript.trim().isNotEmpty) {
+    if (_isMeaningfulTranscript(transcript)) {
       debugPrint('🎙️ [VoiceService] Transcript: "$transcript"');
       final financeCmd = _checkFinanceCommand(transcript);
       if (financeCmd != null) {
@@ -510,6 +510,34 @@ class VoiceService {
   }
 
   bool get isListening => _isListening;
+
+  /// Returns true when the transcript contains at least one real content word.
+  ///
+  /// Guards against Whisper transcribing mumbles/noise as filler tokens.
+  /// Single-word commands ("pause", "stop", "next" etc.) are explicitly
+  /// whitelisted so they are never discarded by the filler filter.
+  static bool _isMeaningfulTranscript(String t) {
+    final stripped = t.trim().toLowerCase();
+    if (stripped.isEmpty) return false;
+
+    // Known single-word commands that are always valid despite being short.
+    const validShort = {
+      'pause', 'stop', 'next', 'previous', 'mute', 'unmute',
+      'resume', 'play', 'skip', 'louder', 'quieter',
+    };
+    final bare = stripped.replaceAll(RegExp(r'[.,!?]'), '');
+    if (validShort.contains(bare)) return true;
+
+    // Strip filler words; one real content word is a legitimate command.
+    const fillers = {
+      'um', 'uh', 'hmm', 'mm', 'ah', 'oh', 'er', 'the', 'a', 'and',
+    };
+    final words = stripped
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length > 1 && !fillers.contains(w))
+        .toList();
+    return words.isNotEmpty;
+  }
 
   static String _stripMarkdown(String text) {
     return text
