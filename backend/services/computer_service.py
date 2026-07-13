@@ -718,6 +718,139 @@ def cancel_reminder(reminder_id: str) -> dict[str, Any]:
     return {"cancelled": True, "id": reminder_id, "text": r["text"]}
 
 
+# ── Windows Clock app ─────────────────────────────────────────────────────────
+
+def _clock_focus_and_wait(extra_sleep: float = 0.5) -> dict[str, Any]:
+    """Focus the Alarms & Clock window. Returns the focus result."""
+    time.sleep(2.2)  # UWP apps take a moment to render
+    result = focus_window("Clock")
+    time.sleep(extra_sleep)
+    return result
+
+
+def set_clock_timer(minutes: int = 0, seconds: int = 0, label: str = "Timer") -> dict[str, Any]:
+    total_seconds = minutes * 60 + seconds
+    if total_seconds <= 0:
+        return {"error": "Timer duration must be greater than 0"}
+
+    os.startfile("ms-clock:timer")
+
+    r = _clock_focus_and_wait(0.6)
+    if "error" in r:
+        return {"error": "Clock app did not open in time"}
+
+    pag = _pyautogui()
+
+    # Windows Clock timer accepts a 6-digit input sequence (HHMMSS).
+    # Each digit press shifts the display left, so "000500" = 5 minutes 0 seconds.
+    h = (total_seconds // 3600)
+    m = (total_seconds % 3600) // 60
+    s = total_seconds % 60
+    digits = f"{h:02d}{m:02d}{s:02d}"
+    pag.write(digits, interval=0.07)
+    time.sleep(0.2)
+    pag.press("enter")  # Enter starts the timer
+
+    parts = []
+    if minutes: parts.append(f"{minutes}m")
+    if seconds: parts.append(f"{seconds}s")
+    duration = " ".join(parts)
+
+    # Also schedule a backend notification as a reliable fallback
+    rid = str(uuid.uuid4())[:8]
+    fire_at = time.time() + total_seconds
+    msg = f"⏱️ {label} — time's up!"
+    t = threading.Timer(total_seconds, _fire_reminder, args=[rid, msg])
+    t.daemon = True
+    t.start()
+    _reminders[rid] = {"id": rid, "text": msg, "fire_at": fire_at, "timer": t}
+
+    print(f"  ⏱️  [ComputerService] set_clock_timer: {duration} — '{label}'")
+    return {"set": True, "duration": duration, "label": label, "notification_id": rid}
+
+
+def set_clock_alarm(hour: int, minute: int = 0, label: str = "Alarm", am_pm: str = "") -> dict[str, Any]:
+    # Normalise to 24-hour
+    if am_pm.upper() == "PM" and hour != 12:
+        hour += 12
+    elif am_pm.upper() == "AM" and hour == 12:
+        hour = 0
+
+    hour = max(0, min(23, hour))
+    minute = max(0, min(59, minute))
+
+    now = datetime.now()
+    alarm_dt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if alarm_dt <= now:
+        alarm_dt = alarm_dt.replace(day=now.day + 1)
+
+    time_str = alarm_dt.strftime("%H:%M")
+    task_name = f"DUR_Alarm_{str(uuid.uuid4())[:8]}"
+    safe_label = label.replace('"', '').replace("'", '')
+
+    # Schedule via Windows Task Scheduler so it survives app restarts
+    toast_cmd = (
+        '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null;'
+        '$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);'
+        f'$t.GetElementsByTagName("text")[0].AppendChild($t.CreateTextNode("DUR Alarm")) | Out-Null;'
+        f'$t.GetElementsByTagName("text")[1].AppendChild($t.CreateTextNode("{safe_label}")) | Out-Null;'
+        '$n = [Windows.UI.Notifications.ToastNotification]::new($t);'
+        '[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("DUR").Show($n);'
+    )
+    ps = (
+        f'$trigger = New-ScheduledTaskTrigger -Once -At "{time_str}";'
+        f'$action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument \'-WindowStyle Hidden -Command "{toast_cmd}"\';'
+        f'$settings = New-ScheduledTaskSettingsSet -DeleteExpiredTaskAfter 00:01:00;'
+        f'Register-ScheduledTask -TaskName "{task_name}" -Trigger $trigger -Action $action -Settings $settings -RunLevel Highest -Force | Out-Null'
+    )
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps],
+        capture_output=True, text=True, timeout=10,
+    )
+
+    if result.returncode != 0:
+        return {"error": result.stderr.strip()[:200]}
+
+    os.startfile("ms-clock:alarm")
+    display = alarm_dt.strftime("%I:%M %p").lstrip("0")
+    print(f"  ⏰  [ComputerService] set_clock_alarm: {display} — '{label}'")
+    return {"set": True, "time": display, "label": label, "task": task_name}
+
+
+def start_clock_stopwatch() -> dict[str, Any]:
+    os.startfile("ms-clock:stopwatch")
+    r = _clock_focus_and_wait(0.4)
+    if "error" in r:
+        return {"error": "Clock app did not open in time"}
+    # The start button is the default focused control on the stopwatch page
+    _pyautogui().press("enter")
+    print(f"  ⏱️  [ComputerService] start_clock_stopwatch: started")
+    return {"started": True}
+
+
+def stop_clock_stopwatch() -> dict[str, Any]:
+    r = focus_window("Clock")
+    if "error" in r:
+        return {"error": "Clock app is not open"}
+    time.sleep(0.3)
+    _pyautogui().press("enter")
+    print(f"  ⏱️  [ComputerService] stop_clock_stopwatch: stopped")
+    return {"stopped": True}
+
+
+def lap_clock_stopwatch() -> dict[str, Any]:
+    r = focus_window("Clock")
+    if "error" in r:
+        return {"error": "Clock app is not open"}
+    time.sleep(0.3)
+    # Tab to the lap button (second focusable control), then press Enter
+    _pyautogui().press("tab")
+    time.sleep(0.1)
+    _pyautogui().press("enter")
+    print(f"  ⏱️  [ComputerService] lap_clock_stopwatch: lap recorded")
+    return {"lap": True}
+
+
 # ── Vision-based clicking ─────────────────────────────────────────────────────
 
 def vision_click(description: str) -> dict[str, Any]:

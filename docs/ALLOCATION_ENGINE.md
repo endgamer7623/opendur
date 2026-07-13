@@ -1,10 +1,11 @@
-# OpenDur — Allocation Engine
+# OpenDur — Allocation Engine (LLM-Powered v3)
 
-**File:** `backend/services/allocation_engine.py`  
-**Version:** 2.0  
-**Entry point:** `AllocationEngine.allocate(income, bills, savings_goals, investments, reserve_current, rules)`
+**Router:** `backend/routers/allocation.py` ("Allocation Router v3 (LLM-powered)")
+**Decision service:** `backend/services/llm_allocation_service.py`
+**Prompt + schema:** `backend/models/allocation_decision.py`
+**Context builder:** `backend/services/context_builder.py`
 
-The engine is a **pure function** — it takes all data as parameters and returns `AllocationResult`. It never reads from or writes to Firestore. The router (`routers/allocation.py`) handles all database reads before calling the engine and all Firestore writes after it returns.
+> **This replaced the deterministic 8-step engine.** `backend/services/allocation_engine.py` (a pure, rule-based `AllocationEngine.allocate()` function with urgency scoring, proportional splits, and a hand-written state machine) still exists in the codebase but **no router calls it anymore**. It's dead code kept for reference/testing. The live path described below has Claude or GPT-4o make the *entire* allocation decision itself — amounts, reasoning, and status — rather than executing a formula.
 
 ---
 
@@ -14,390 +15,172 @@ The engine is a **pure function** — it takes all data as parameters and return
 Income received: UGX 2,500,000
         │
         ▼
-┌───────────────────────────────────────────────┐
-│            remaining = 2,500,000              │
-│                                               │
-│  Step 1 → Score + rank bills by urgency       │
-│  Step 2 → Drain reserve buffer into bills     │
-│  Step 3 → Allocate income to bills            │
-│           remaining -= bills_contribution     │
-│  Step 4 → Refill reserve (if all bills clear) │
-│           remaining -= reserve_contribution   │
-│  Step 5 → Emergency mode check                │
-│  Step 6 → Savings allocation                  │
-│           remaining -= savings_contribution   │
-│  Step 7 → Investment allocation               │
-│           remaining -= investments_contribution│
-│  Step 8 → Status + AI message                 │
-│                                               │
-│  unallocated = remaining  (spending money)    │
-└───────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ 1. Verify income record exists and isn't already allocated   │
+│ 2. build_financial_context() — full Firestore snapshot        │
+│ 3. LLMAllocationService.decide(ctx)                            │
+│      → Claude claude-sonnet-4-6 (primary)                     │
+│      → GPT-4o (fallback if Claude fails)                      │
+│      → returns a complete AllocationDecision JSON              │
+│ 4. Validate: bills + savings + investments + reserve           │
+│    should equal declared income. If off by > UGX 100           │
+│    (LLM arithmetic slip), auto-correct through the              │
+│    "General Savings" container and append a warning            │
+│ 5. One Firestore batch write: bills, savings_goals,             │
+│    investments, wallet/reserve, allocations/{id}, income        │
+│ 6. FCM push notification with the summary                       │
+│ 7. Return the Flutter-ready result payload                       │
+└──────────────────────────────────────────────────────────────┘
 ```
+
+There is no separate "execution engine" step. The LLM's JSON response *is* the final allocation — the router's only job is to validate arithmetic, write it to Firestore, and shape the response for Flutter.
 
 ---
 
-## Input Data Classes
+## Step 1 — Build the Financial Context
 
-### `AllocationRules`
+`context_builder.build_financial_context(uid, db, income_amount, income_source, income_currency)` assembles a `FinancialContext` dataclass by reading Firestore directly (no caching):
 
-```python
-@dataclass
-class AllocationRules:
-    bill_window_days: int = 30
-    # How many days ahead to consider bills "active" for this allocation.
-    # Bills due beyond this window are ignored in the current run.
+| Section | Source | Notes |
+|---------|--------|-------|
+| `bills` | `bills` where `isPaid == False` | Filtered in Python to `days_until_due ≤ 60` and not already fully allocated; sorted by `(days_until_due, -remaining)` |
+| `savings_containers` | `savings_goals` ordered by `priority` | `_ensure_system_savings_containers()` seeds `emergency` and `general` documents if missing |
+| `investments` | `investments` where `is_active == True` | Grouped into `lock_until_maturity` (`treasuryBonds`, `treasuryBills`), `toppable` (`fixedDeposit`, `unitTrust`, `mtnShares`, `airtelShares`, `moneyMarketFund`), or `ongoing_cashflow` (everything else — `realEstate`, `agribusiness`) |
+| `reserve_balance` | `wallet/reserve` document | `{balance, last_updated}` — **not** the older `reserve_buffer` document |
+| `avg_monthly_income` / `avg_monthly_bills` | `allocations` from the last 90 days | Simple average across all records in the window |
+| `missed_bill_count` | `bills` where `timesLateLastYear > 0` | Firestore `.count()` aggregation query |
+| `allocation_rules` | `users/{uid}.allocationRules` map | `savingsPct`, `investmentPct`, `reserveBufferEnabled`, `riskTolerance` |
+| `past_decisions` | `chat_messages` where `decisionMade == True`, last 50 | Committed financial decisions the user made in chat — fed back into every future prompt so DUR stays consistent |
 
-    reserve_buffer_pct: float = 10.0
-    # Percentage of income set aside as a hidden reserve buffer.
-    # Only applied when ALL bills in the current window are fully funded.
-
-    savings_pct: float = 20.0
-    # Percentage of post-bills income sent to savings goals.
-    # In emergency mode this becomes 100%.
-
-    investment_pct: float = 15.0
-    # Percentage of post-savings income sent to investments.
-    # Skipped entirely in emergency mode.
-
-    due_date_weight: float = 0.6
-    # Weight of the due-date component in the urgency score.
-    # Higher = bills due sooner get proportionally more money.
-
-    amount_weight: float = 0.4
-    # Weight of the outstanding-amount component in the urgency score.
-    # Higher = larger bills get proportionally more money.
-
-    monthly_expenses_estimate: float = 0.0
-    # Used to determine the emergency fund threshold (1× monthly expenses).
-```
-
-### `Bill`
-
-```python
-@dataclass
-class Bill:
-    id: str
-    name: str
-    amount: float           # total amount due this cycle
-    allocated_amount: float # already saved toward this bill before this run
-    next_due_date: datetime
-    is_paid: bool
-    frequency: str
-
-    # Computed at creation:
-    @property
-    def remaining(self) -> float:
-        return max(0.0, self.amount - self.allocated_amount)
-
-    @property
-    def days_until_due(self) -> int:
-        return max(0, (self.next_due_date - datetime.utcnow()).days)
-
-    @property
-    def is_fully_allocated(self) -> bool:
-        return self.allocated_amount >= self.amount
-```
-
-**Active bill criteria (included in this run):**
-- `is_paid == False`
-- `allocated_amount < amount` (not yet fully funded)
-- `days_until_due <= bill_window_days` (due within the window)
-
-### `SavingsGoal`
-
-```python
-@dataclass
-class SavingsGoal:
-    id: str
-    name: str
-    current_amount: float
-    target_amount: float    # 0 = no target (General Savings accepts any amount)
-    priority: int           # lower = higher priority
-    is_system: bool         # True = Emergency Fund or General Savings
-
-    @property
-    def remaining_to_target(self) -> float:
-        if self.target_amount == 0:
-            return float("inf")
-        return max(0.0, self.target_amount - self.current_amount)
-
-    @property
-    def progress_pct(self) -> float:
-        if self.target_amount == 0:
-            return 0.0
-        return (self.current_amount / self.target_amount) * 100
-
-    @property
-    def is_completed(self) -> bool:
-        return self.target_amount > 0 and self.current_amount >= self.target_amount
-```
-
-### `Investment`
-
-```python
-@dataclass
-class Investment:
-    id: str
-    name: str
-    asset_type: str
-    capital_invested: float
-    current_value: float
-    allocation_buffer: float    # queued cash for lock-type assets
-    target_allocation_pct: float  # weight in income split (0–100)
-
-    @property
-    def is_lock_type(self) -> bool:
-        return self.asset_type in ("treasuryBills", "treasuryBonds")
-```
+`build_allocation_prompt(ctx)` renders all of this into a single formatted user-message string, tagging each bill/goal/asset with an explicit `BILL_ID` / `CONTAINER_ID` / `ASSET_ID` the LLM is instructed to echo back verbatim (never invent an ID).
 
 ---
 
-## The 8-Step Algorithm
+## Step 2 — The LLM Decides Everything
 
-### Step 1 — Score and Rank Bills by Urgency
+`LLMAllocationService.decide(ctx)`:
 
-Only **active bills** (unpaid, underfunded, due within the window) are scored.
+1. Picks the primary provider from `AI_MODEL` (defaults to `claude-sonnet-4-6` if `"claude"` appears in the setting, else OpenAI).
+2. Calls the primary with `ALLOCATION_SYSTEM_PROMPT` (below) as the system message and the rendered context as the user message.
+3. Strips any ```` ```json ```` code fences, parses the JSON, tags `model_used` and `engine: "llm"`, and constructs an `AllocationDecision` Pydantic model.
+4. On any exception (network, JSON parse, validation), retries once against the other provider. If both fail, raises — the router returns HTTP 500.
 
-**Urgency score formula:**
+### System prompt principles (`ALLOCATION_SYSTEM_PROMPT`)
+
+The prompt explicitly tells the model **not** to act like a calculator:
+
+- **Bills first, always** — but "bills first" isn't "bills only"; balance urgency against long-term health.
+- **Urgency ≠ just due date** — a bill due in 8 days with a history of late payment should be weighted higher than its due date alone suggests.
+- **Consequences matter** — missing rent outweighs missing a streaming subscription regardless of amount.
+- **Emergency fund is sacred** — if it's below one month of expenses, *all* post-bills surplus goes there and investments are skipped this cycle.
+- **Reserve buffer is a judgement call** — when all bills are fully funded, the model decides how much to quietly set aside based on income regularity and how far away the next bills are, not a fixed percentage.
+- **Investments are suggestions, never transfers** — the app can't move money into a brokerage. For lock-until-maturity assets it adds to a buffer; for toppable assets it suggests a top-up; for ongoing-cashflow assets (real estate, agribusiness) it suggests an injection.
+- **Every line item needs a `reason`** — shown to the user, builds trust.
+- **UGX formatting** — commas, no decimals.
+
+### Required JSON shape
+
 ```
-urgency_i = (due_date_weight / max(days_until_due_i, 1))
-          + (amount_weight × (bill_i.remaining / total_remaining_all_active))
+{
+  total_income, total_allocated, unallocated,
+  bills: [{ bill_id, bill_name, amount, bill_amount, new_allocated_total,
+            progress_pct, is_fully_funded, reason }],
+  savings: [{ container_id, container_name, amount, new_total,
+              target, progress_pct, reason }],
+  investments: [{ asset_id, asset_name, asset_type, asset_group, amount,
+                  action, new_buffer_total, user_action_required, reason }],
+  reserve_amount, new_reserve_total,
+  reasoning, ai_message, warnings: [...],
+  status, engine: "llm", model_used
+}
 ```
 
-**What this means:**
-- A bill due in **1 day** gets `due_date_weight / 1 = 0.6` from the date component
-- A bill due in **30 days** gets `0.6 / 30 = 0.02` from the date component
-- A bill that is 70% of total outstanding gets `0.4 × 0.7 = 0.28` from the amount component
-- Bills are sorted by `urgency` descending — most urgent gets funded first
+`status` ∈ `ok | underfunded | emergency_mode | all_bills_clear | surplus | success | error`.
+`investments[].action` ∈ `add_to_buffer | top_up | cashflow_injection | buy | cashflow`.
 
-```python
-active_bills = [
-    b for b in bills
-    if not b.is_paid
-    and not b.is_fully_allocated
-    and b.days_until_due <= rules.bill_window_days
-]
-total_remaining = sum(b.remaining for b in active_bills)
-
-for bill in active_bills:
-    bill.urgency_score = (
-        rules.due_date_weight / max(bill.days_until_due, 1)
-        + rules.amount_weight * (bill.remaining / total_remaining)
-    )
-
-active_bills.sort(key=lambda b: -b.urgency_score)
-```
+Pydantic validators in `models/allocation_decision.py` coerce common LLM mistakes: `null` → `0.0` for `target`/`progress_pct`/`new_buffer_total`, and a stray `true`/`false` for `user_action_required` gets turned into a sentence.
 
 ---
 
-### Step 2 — Drain Reserve Buffer into Bills
+## Step 3 — Arithmetic Validation & Auto-Correction
 
-Before spending any new income, the engine checks if there is an existing reserve balance. If so, it pours it into the most urgent bills first.
+Claude/GPT-4o occasionally produce totals that don't sum to the declared income. The router (`routers/allocation.py`) recomputes:
 
 ```python
-reserve_balance = reserve_current  # loaded from Firestore before calling engine
-
-for bill in active_bills:
-    if reserve_balance <= 0:
-        break
-    contribution = min(reserve_balance, bill.remaining)
-    reserve_balance -= contribution
-    bill.allocated_amount += contribution
-    bill_allocations[bill.id].reserve_contribution += contribution
-
-if reserve_used > 0:
-    warnings.append(f"UGX {reserve_used:,.0f} pulled from reserve buffer to cover bills.")
+actual_total = bills_sum + savings_sum + investments_sum + decision.reserve_amount
+discrepancy = declared_income - actual_total
 ```
 
-This means a user who saved a reserve last month can have their bills funded even if this month's income arrives late.
+If `abs(discrepancy) > 100` (UGX), the router finds the `general` savings container in the decision and absorbs the difference there (adding or subtracting), then appends a warning:
+
+> "Allocation auto-corrected: UGX 45,230 added to General Savings to ensure full income is allocated."
+
+This is a pure post-processing safety net — it never touches bills or the emergency fund, only the catch-all container.
 
 ---
 
-### Step 3 — Allocate Fresh Income to Bills
+## Step 4 — Firestore Batch Write
 
-After reserve is applied, some bills may still need funding. Fresh income is split **proportionally** to urgency scores.
+One atomic `db.batch()` covers:
 
-```python
-still_needing = [b for b in active_bills if not b.is_fully_allocated]
-total_score = sum(b.urgency_score for b in still_needing)
-total_still_remaining = sum(b.remaining for b in still_needing)
+| Write | Effect |
+|-------|--------|
+| `bills/{bill_id}` × N | `allocatedAmount = new_allocated_total`, `isPaid = is_fully_funded` |
+| `savings_goals/{container_id}` × N | `currentAmount = new_total` |
+| `investments/{asset_id}` (only `action == "add_to_buffer"`, only if the doc already exists) | `allocationBuffer = new_buffer_total` |
+| `wallet/reserve` (merge) | `balance = new_reserve_total` |
+| `allocations/{alloc_id}` | Full decision snapshot — `bills_detail`, `savings_detail`, `investment_detail`, `reasoning`, `model_used`, etc. |
+| `income/{income_id}` | `isAllocated = true`, `allocationId = alloc_id` |
 
-bills_budget = min(remaining, total_still_remaining)
-
-for bill in still_needing:
-    proportional = bills_budget * (bill.urgency_score / total_score)
-    contribution = min(proportional, bill.remaining, remaining)
-    remaining -= contribution
-    bill.allocated_amount += contribution
-    bill_allocations[bill.id].income_contribution += contribution
-```
-
-**If `bills_budget < total_still_remaining`** (income can't cover all bills):
-- Higher-urgency bills get funded first (list is already sorted)
-- Lower-urgency bills may get zero or partial funding
-- Warning added: `"Income insufficient to fully fund all bills. Prioritised by urgency."`
-- Status set to `underfunded`
+If the LLM suggests an investment top-up for an asset ID that doesn't exist yet in Firestore, that write is skipped (logged, not an error) — the suggestion still appears in the response for the user to act on manually.
 
 ---
 
-### Step 4 — Build Reserve Buffer
+## Allocation Locks — Self-Imposed Financial Discipline
 
-**Only triggered when all active bills are fully funded after Steps 2+3.**
+A completed allocation can be locked so the user can't second-guess their own budget under momentary temptation.
 
-```python
-all_funded = all(b.is_fully_allocated for b in active_bills)
+```
+POST /allocation/{alloc_id}/lock            body: { "days": 7 | 14 | 30 }
+  → allocations/{alloc_id}.lockUntil = now + days
+  → overrideAttempts reset to 0
 
-if all_funded and remaining > 0:
-    reserve_contribution = remaining * (rules.reserve_buffer_pct / 100)
-    reserve_balance += reserve_contribution
-    remaining -= reserve_contribution
-    reserve_added = reserve_contribution
+POST /allocation/{alloc_id}/unlock-request  (no body)
+  → overrideAttempts += 1
+  → returns { allowed: bool, override_attempts: int, friction_message: str }
 ```
 
-The reserve is not shown to the user as a deduction — it is framed as a bonus: "I've quietly set aside UGX X as your reserve buffer."
+Friction escalates with each attempt — this is intentional design, not a bug:
+
+| Attempt | `allowed` | Message |
+|---------|-----------|---------|
+| 1 | `true` | "Are you sure? You set this lock yourself to stay disciplined." |
+| 2 | `false` | "Second attempt. Your past self set this lock for a reason. No." |
+| 3 | `false` | "Third attempt. Dur is not helping you undo your own financial discipline." |
+| 4 | `false` | "Fourth attempt. Wait until the lock expires — you chose this." |
+| 5+ | `false` | "Access refused. You have attempted to override your financial lock 5 or more times. Dur will not assist. Wait until the lock expires." |
+
+Only attempt 1 ever returns `allowed: true`, and even then the caller (Flutter) is expected to show it as a confirmation prompt, not an automatic unlock — the endpoint itself never mutates `lockUntil` on an "allowed" response.
 
 ---
 
-### Step 5 — Emergency Mode Check
+## Chat-Triggered Allocation
 
-```python
-emergency_threshold = rules.monthly_expenses_estimate * 1.0
-emergency_goal = next((g for g in savings_goals if g.id == "emergency"), None)
-in_emergency_mode = (
-    emergency_goal is not None
-    and emergency_goal.current_amount < emergency_threshold
-)
-```
-
-When `in_emergency_mode = True`:
-- **Step 6 takes 100%** of remaining income (instead of `savings_pct`)
-- **Step 7 is skipped entirely** — no investment allocation
-- Warning added: `"Emergency mode active: all remaining income directed to Emergency Fund."`
-- Status set to `emergency_mode`
+`POST /assistant/chat` can also trigger a full allocation mid-conversation. When DUR's reply includes an `allocate` action (e.g. the user says "put my 500k salary through the usual split"), `routers/assistant.py::_execute_allocate_action()` runs the identical `build_financial_context` → `LLMAllocationService.decide()` → discrepancy-correction → batch-write pipeline described above, writing to `allocations/{new_id}` with `source: "chat"` and a `chat_reason` field instead of an `income_id`. This is the same engine, just a second entry point.
 
 ---
 
-### Step 6 — Savings Allocation
+## Auxiliary Routes
 
-```python
-if in_emergency_mode:
-    savings_budget = remaining
-    remaining = 0
-else:
-    savings_budget = remaining * (rules.savings_pct / 100)
-    remaining -= savings_budget
-```
-
-Goals are processed in order: **Emergency Fund → user goals by priority → General Savings last.**
-
-```python
-goals_ordered = sorted(savings_goals, key=lambda g: (not g.is_system, g.priority))
-
-budget_left = savings_budget
-for goal in goals_ordered:
-    if budget_left <= 0:
-        break
-
-    if goal.target_amount > 0:
-        # Capped: won't overfill past target
-        contribution = min(budget_left, goal.remaining_to_target)
-    else:
-        # General Savings: takes 50% of what's left after other goals' needs
-        reserved_for_others = sum(
-            min(budget_left, g.remaining_to_target)
-            for g in goals_ordered
-            if g.id != goal.id and g.target_amount > 0
-        )
-        available = max(0, budget_left - reserved_for_others)
-        contribution = available * 0.5
-
-    goal.current_amount += contribution
-    budget_left -= contribution
-    savings_allocations.append(SavingsAllocation(goal_id=goal.id, amount_added=contribution))
-```
+| Route | Behaviour |
+|-------|-----------|
+| `GET /allocation/reserve` | `{"balance": <wallet/reserve.balance>}` |
+| `DELETE /allocation/reserve` | Manual override — zeroes the reserve buffer |
+| `GET /allocation/history?limit=20` | Last N `allocations` records, newest first, including `lockUntil`/`overrideAttempts` |
 
 ---
 
-### Step 7 — Investment Allocation
-
-Skipped in emergency mode.
-
-```python
-if not in_emergency_mode:
-    investments_budget = remaining * (rules.investment_pct / 100)
-    remaining -= investments_budget
-else:
-    investments_budget = 0
-```
-
-Budget is split proportionally to each asset's `target_allocation_pct`:
-
-```python
-total_weight = sum(i.target_allocation_pct for i in investments)
-
-for inv in investments:
-    if total_weight == 0:
-        break
-    amount = investments_budget * (inv.target_allocation_pct / total_weight)
-
-    if inv.is_lock_type:
-        # Buffer accumulation — can't top-up directly until maturity
-        inv.allocation_buffer += amount
-        suggestions.append(InvestmentSuggestion(
-            investment_id=inv.id,
-            action="add_to_buffer",
-            amount=amount,
-            new_buffer=inv.allocation_buffer,
-        ))
-    else:
-        # Direct top-up
-        suggestions.append(InvestmentSuggestion(
-            investment_id=inv.id,
-            action="top_up",
-            amount=amount,
-        ))
-```
-
-**Lock-type assets (Treasury Bills, Treasury Bonds):**  
-Cannot be topped up mid-term. Money accumulates in `allocationBuffer`. When the buffer reaches a purchase minimum, the user is notified to roll it into a new instrument.
-
-**Toppable assets (Unit Trust, MMF, Fixed Deposit, Shares):**  
-Top-up directly. The router updates `currentValue` and `capitalInvested` in Firestore.
-
----
-
-### Step 8 — Determine Status and Write AI Message
-
-```python
-# Status
-if status == "underfunded":
-    pass  # already set in step 3
-elif status == "emergency_mode":
-    pass  # already set in step 5
-elif remaining > income * 0.30:
-    status = "surplus"
-elif all_funded:
-    status = "all_bills_clear"
-else:
-    status = "ok"
-
-# AI message
-ai_message = _build_ai_message(
-    income=income,
-    bills_allocated=bills_allocated,
-    savings_allocated=savings_allocated,
-    investments_allocated=investments_allocated,
-    reserve_added=reserve_added,
-    new_reserve_total=reserve_balance,
-    unallocated=remaining,
-    status=status,
-    warnings=warnings,
-    active_bills=active_bills,
-    in_emergency_mode=in_emergency_mode,
-)
-```
-
-**Example AI messages:**
+## Example `ai_message` Output
 
 `underfunded`:
 > "UGX 1,200,000 received. Your bills total more than this — I've prioritised NWSC (due in 2 days) and UMEME (due in 5 days). Rent is only 60% funded. Add more income soon."
@@ -413,118 +196,9 @@ ai_message = _build_ai_message(
 
 ---
 
-## Output: `AllocationResult`
+## Why the Deterministic Engine Was Replaced
 
-```python
-@dataclass
-class AllocationResult:
-    # Income
-    total_income: float
-    currency: str
-
-    # Box 1 — Bills
-    bills_allocated: float
-    bills_allocations: list[BillAllocation]
-    reserve_added: float
-    new_reserve_total: float
-
-    # Box 2 — Savings
-    savings_allocated: float
-    savings_allocations: list[SavingsAllocation]
-
-    # Box 3 — Investments
-    investments_allocated: float
-    investment_suggestions: list[InvestmentSuggestion]
-
-    # Leftover (spending money)
-    unallocated: float
-
-    # Status
-    status: str         # "ok" | "underfunded" | "emergency_mode" | "all_bills_clear" | "surplus"
-    warnings: list[str]
-    ai_message: str
-    engine_version: str = "2.0"
-```
-
-### `BillAllocation`
-
-```python
-@dataclass
-class BillAllocation:
-    bill_id: str
-    name: str
-    amount_added: float         # total added in this run (reserve + income)
-    reserve_contribution: float # portion from reserve buffer
-    income_contribution: float  # portion from fresh income
-    new_allocated: float        # bill.allocated_amount after this run
-    is_fully_funded: bool
-```
-
-### `SavingsAllocation`
-
-```python
-@dataclass
-class SavingsAllocation:
-    goal_id: str
-    name: str
-    amount_added: float
-    new_total: float
-```
-
-### `InvestmentSuggestion`
-
-```python
-@dataclass
-class InvestmentSuggestion:
-    investment_id: str
-    name: str
-    action: str           # "top_up" | "add_to_buffer"
-    amount: float
-    new_buffer: float     # only meaningful for add_to_buffer
-```
-
----
-
-## Firestore Writes (done by the router after engine returns)
-
-`routers/allocation.py` receives the `AllocationResult` and writes to Firestore atomically where possible:
-
-```python
-# 1. Per-bill: increment allocatedAmount
-for alloc in result.bills_allocations:
-    db.collection("users").document(uid).collection("bills") \
-      .document(alloc.bill_id) \
-      .update({"allocatedAmount": firestore.Increment(alloc.amount_added), "updatedAt": SERVER_TIMESTAMP})
-
-# 2. Per-goal: increment currentAmount
-for alloc in result.savings_allocations:
-    db.collection("users").document(uid).collection("savings_goals") \
-      .document(alloc.goal_id) \
-      .update({"currentAmount": firestore.Increment(alloc.amount_added), "updatedAt": SERVER_TIMESTAMP})
-
-# 3. Per-investment: set new buffer value
-for suggestion in result.investment_suggestions:
-    if suggestion.action == "add_to_buffer":
-        db.collection("users").document(uid).collection("investments") \
-          .document(suggestion.investment_id) \
-          .update({"allocationBuffer": suggestion.new_buffer})
-
-# 4. Reserve buffer
-db.collection("users").document(uid).document("reserve_buffer") \
-  .set({"amount": result.new_reserve_total, "updatedAt": SERVER_TIMESTAMP})
-
-# 5. Mark income as allocated
-db.collection("users").document(uid).collection("income") \
-  .document(income_id) \
-  .update({"isAllocated": True, "allocationId": new_alloc_id})
-
-# 6. Save full allocation snapshot
-db.collection("users").document(uid).collection("allocations") \
-  .document(new_alloc_id) \
-  .set(result.to_firestore_dict())
-```
-
-All Firestore keys are **camelCase** to match Flutter's `freezed` `toJson()` convention.
+The original `AllocationEngine.allocate()` (still in `services/allocation_engine.py`) scored bills by a fixed urgency formula (`due_date_weight / days_until_due + amount_weight × remaining_share`) and split budgets proportionally — fast, testable, and fully deterministic, but blind to context a human advisor would weigh instinctively: a bill's *late-payment history*, whether a due date sits right before payday, or that a small subscription matters less than a large loan even at equal urgency scores. The v3 design moves that judgement into the LLM prompt itself and accepts the tradeoff — slower, non-deterministic, but closer to "what would a good financial advisor actually do." The old engine remains in the repo in case a deterministic fallback (no LLM available) is ever reintroduced, but as of this writing nothing calls it.
 
 ---
 
@@ -532,42 +206,9 @@ All Firestore keys are **camelCase** to match Flutter's `freezed` `toJson()` con
 
 | Situation | Behaviour |
 |-----------|-----------|
-| Income = 0 | All steps produce 0 allocations. Status = `underfunded` if bills exist. |
-| No active bills | Steps 1–4 skip entirely. Full income available for savings + investments. |
-| No savings goals | Step 6 adds nothing; `savings_allocated = 0`. |
-| No investments | Step 7 adds nothing; `investments_allocated = 0`. |
-| All bills already paid | No active bills, Step 4 fires immediately (reserve built from full income). |
-| Reserve > total bill remaining | Reserve covers all bills; income untouched by Step 3. |
-| Emergency fund already full | `in_emergency_mode = False`; normal split applies. |
-| `target_allocation_pct` sum = 0 | Investment budget kept as unallocated (no divide-by-zero). |
-| Single bill exceeds entire income | Bill gets 100% of income; `underfunded` status; partial progress shown. |
-
----
-
-## Testing the Engine
-
-Because the engine is a pure function with no I/O, tests are straightforward:
-
-```python
-def test_all_bills_clear_triggers_reserve():
-    bills = [Bill(id="b1", amount=500_000, allocated_amount=500_000, ...)]  # already funded
-    rules = AllocationRules(reserve_buffer_pct=10)
-    result = AllocationEngine.allocate(
-        income=2_000_000,
-        bills=bills,
-        savings_goals=[],
-        investments=[],
-        reserve_current=0,
-        rules=rules,
-    )
-    assert result.reserve_added == 200_000   # 10% of 2,000,000
-    assert result.status == "all_bills_clear"
-
-def test_underfunded_prioritises_by_urgency():
-    urgent = Bill(id="b1", amount=800_000, allocated_amount=0, days_until_due=1, ...)
-    less_urgent = Bill(id="b2", amount=800_000, allocated_amount=0, days_until_due=25, ...)
-    result = AllocationEngine.allocate(income=800_000, bills=[urgent, less_urgent], ...)
-    # Urgent bill should get more (or all) of the income
-    assert result.bills_allocations[0].bill_id == "b1"
-    assert result.status == "underfunded"
-```
+| Both Claude and GPT-4o fail | `POST /allocation/run` returns HTTP 500 with the combined error message |
+| LLM totals don't sum to income | Auto-corrected via General Savings container (see Step 3) |
+| LLM suggests an investment `asset_id` that doesn't exist | Firestore write for that investment is skipped; suggestion still returned to Flutter |
+| Income already allocated (`isAllocated == true`) | HTTP 400, no LLM call made |
+| Allocation is locked and user tries `/allocation/run` again | Not currently blocked at the router level — locking only gates the `/unlock-request` friction flow, it does not prevent a *new* allocation from being run |
+| `general` container missing from the LLM's `savings` array | Discrepancy correction is skipped and a stale/incorrect total may persist — logged as a warning in the router console |

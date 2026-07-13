@@ -1,0 +1,30 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/**",
+                "${workspaceFolder}/windows",
+                "${workspaceFolder}/windows/runner",
+                "${workspaceFolder}/windows/flutter",
+                "${workspaceFolder}/windows/flutter/ephemeral",
+                "${workspaceFolder}/windows/flutter/ephemeral/cpp_include",
+                "${workspaceFolder}/windows/flutter/ephemeral/cpp_include/flutter",
+                "${workspaceFolder}/windows/flutter/ephemeral/cpp_include/flutter/plugins"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE",
+                "FLUTTER_WINDOWS",
+                "NOMINMAX"
+            ],
+            "windowsSdkVersion": "10.0",
+            "compilerPath": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64"
+        }
+    ],
+    "version": 4
+}

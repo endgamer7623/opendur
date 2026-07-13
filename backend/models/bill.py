@@ -3,6 +3,8 @@ from datetime import datetime
 from typing import Optional
 from enum import Enum
 
+from models.evidence_event import VerificationState
+
 
 class BillFrequency(str, Enum):
     monthly = "monthly"
@@ -36,6 +38,12 @@ class Bill(BaseModel):
     notes: str = ""
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # Verification layer
+    verification_state: VerificationState = VerificationState.attested
+    verified_evidence_id: Optional[str] = None
+    verified_at: Optional[datetime] = None
+    expected_counterparties: list[str] = Field(default_factory=list)
+    payment_method_hint: Optional[str] = None  # "card"|"wallet"|"cash"|"subscription"
 
     @classmethod
     def from_firestore(cls, doc_id: str, data: dict) -> "Bill":
@@ -64,6 +72,18 @@ class Bill(BaseModel):
         if "updatedAt" in data:
             ts = data.pop("updatedAt")
             data["updated_at"] = ts.to_datetime() if hasattr(ts, "to_datetime") else ts
+        # Verification fields (camelCase from Firestore)
+        if "verificationState" in data:
+            data["verification_state"] = data.pop("verificationState")
+        if "verifiedEvidenceId" in data:
+            data["verified_evidence_id"] = data.pop("verifiedEvidenceId")
+        if "verifiedAt" in data:
+            ts = data.pop("verifiedAt")
+            data["verified_at"] = ts.to_datetime() if hasattr(ts, "to_datetime") else ts
+        if "expectedCounterparties" in data:
+            data["expected_counterparties"] = data.pop("expectedCounterparties") or []
+        if "paymentMethodHint" in data:
+            data["payment_method_hint"] = data.pop("paymentMethodHint")
         return cls(**data)
 
 
@@ -77,6 +97,7 @@ class CreateBillRequest(BaseModel):
     auto_pay: bool = False
     reminder_days_before: int = 3
     notes: str = ""
+    payment_method_hint: Optional[str] = None  # "card"|"wallet"|"cash"|"subscription"
 
 
 class UpdateBillRequest(BaseModel):

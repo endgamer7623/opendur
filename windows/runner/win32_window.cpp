@@ -4,6 +4,10 @@
 #include <flutter_windows.h>
 #include <windowsx.h>
 
+// MethodChannel support
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include "resource.h"
 
 namespace {
@@ -25,6 +29,11 @@ namespace {
 #endif
 #ifndef DWMWA_COLOR_NONE
 #define DWMWA_COLOR_NONE 0xFFFFFFFE
+#endif
+
+// For removing rounded corners on Windows 11
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
@@ -376,8 +385,8 @@ void Win32Window::CreateNotchWindow(int x, int y, int w, int h) {
   SetWindowLongPtr(notch_hwnd_, GWLP_USERDATA,
                    reinterpret_cast<LONG_PTR>(this));
 
-  // Clip to pill shape (border-radius = height/2) using a window region.
-  HRGN rgn = CreateRoundRectRgn(0, 0, pw + 1, ph + 1, ph, ph);
+  // Remove rounded corners on the notch window - use rectangular region
+  HRGN rgn = CreateRectRgn(0, 0, pw, ph);
   SetWindowRgn(notch_hwnd_, rgn, TRUE);
   // SetWindowRgn takes ownership of the region — do not DeleteObject(rgn).
 }
@@ -395,6 +404,42 @@ void Win32Window::UpdateNotchDisplay(bool is_listening, double sound_level,
   notch_sound_level_  = sound_level;
   if (text) wcsncpy_s(notch_text_, text, 255);
   if (notch_hwnd_) InvalidateRect(notch_hwnd_, nullptr, FALSE);
+}
+
+void Win32Window::HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
+                                   std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const auto method = method_call.method_name();
+
+  if (method == "removeRoundedCorners") {
+    const auto* args = std::get_if<flutter::EncodableMap>(method_call.arguments());
+    if (args) {
+      auto width_it = args->find(flutter::EncodableValue("width"));
+      auto height_it = args->find(flutter::EncodableValue("height"));
+      
+      if (width_it != args->end() && height_it != args->end()) {
+        // Remove rounded corners using DWM API on Windows 11
+        DWORD corner_pref = DWMWCP_DONOTROUND; // 1 = Don't round the window corners
+        DwmSetWindowAttribute(window_handle_, DWMWA_WINDOW_CORNER_PREFERENCE,
+                              &corner_pref, sizeof(corner_pref));
+        
+        result->Success(flutter::EncodableValue(true));
+      } else {
+        result->Error("Invalid arguments", "Missing 'width' or 'height'");
+      }
+    } else {
+      result->Error("Invalid arguments", "Expected map with 'width' and 'height'");
+    }
+  } 
+  else if (method == "resetWindowRegion") {
+    // Reset to default (allow rounded corners again)
+    DWORD corner_pref = DWMWCP_DEFAULT; // 0 = Default (let Windows decide)
+    DwmSetWindowAttribute(window_handle_, DWMWA_WINDOW_CORNER_PREFERENCE,
+                          &corner_pref, sizeof(corner_pref));
+    result->Success(flutter::EncodableValue(true));
+  }
+  else {
+    result->NotImplemented();
+  }
 }
 
 LRESULT CALLBACK Win32Window::NotchWndProc(HWND hwnd,

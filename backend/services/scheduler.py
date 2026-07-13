@@ -5,6 +5,7 @@ Jobs:
   - daily_bill_reminder_job   : 08:00 Africa/Kampala — remind users of upcoming bills
   - monthly_summary_job        : 1st of month, 07:00 — monthly digest
   - weekly_portfolio_update_job: Sundays 09:00 — portfolio update
+  - drift_watchdog_job         : 06:30 Africa/Kampala — flag attested bills past grace period
 """
 from __future__ import annotations
 
@@ -38,6 +39,14 @@ def create_scheduler() -> AsyncIOScheduler:
         weekly_portfolio_update_job,
         CronTrigger(day_of_week="sun", hour=9, timezone="Africa/Kampala"),
         id="weekly_portfolio",
+        replace_existing=True,
+    )
+
+    # 06:30 — avoids colliding with existing auto-pay job
+    scheduler.add_job(
+        drift_watchdog_job,
+        CronTrigger(hour=6, minute=30, timezone="Africa/Kampala"),
+        id="drift_watchdog",
         replace_existing=True,
     )
 
@@ -180,6 +189,82 @@ async def weekly_portfolio_update_job() -> None:
             body=body,
             data={"type": "weekly_portfolio"},
         )
+
+
+async def drift_watchdog_job() -> None:
+    """
+    06:30 Africa/Kampala — scan all users' unpaid bills.
+    Bills in 'attested' state whose nextDueDate + grace period has passed
+    are flagged as 'drift_flagged' so the user knows DUR found no proof.
+
+    Grace periods (days after due date):
+      rent/loan: +3, utility/insurance/other: +5, subscription: +7
+    Cash bills (not_applicable) and already-verified bills are skipped.
+    """
+    from google.cloud.firestore import SERVER_TIMESTAMP as FS_NOW
+
+    _GRACE = {
+        "rent": 3,
+        "loan": 3,
+        "utility": 5,
+        "subscription": 7,
+        "insurance": 5,
+        "other": 5,
+    }
+
+    db = get_firestore()
+    now = datetime.utcnow()
+    users = db.collection("users").stream()
+    flagged_total = 0
+
+    for user_doc in users:
+        if not user_doc.to_dict():
+            continue
+        uid = user_doc.id
+
+        # Single-field query — filter in Python
+        docs = (
+            db.collection("users")
+            .document(uid)
+            .collection("bills")
+            .where("isPaid", "==", False)
+            .stream()
+        )
+
+        for bill_doc in docs:
+            data = bill_doc.to_dict() or {}
+            vs = data.get("verificationState", "attested")
+
+            # Only flag 'attested' bills — skip verified, evidence_pending, drift_flagged, not_applicable
+            if vs != "attested":
+                continue
+
+            category = data.get("category", "other")
+            grace_days = _GRACE.get(category, 5)
+
+            raw_due = data.get("nextDueDate")
+            if raw_due is None:
+                continue
+            if hasattr(raw_due, "to_datetime"):
+                due_dt = raw_due.to_datetime()
+            elif hasattr(raw_due, "datetime"):
+                due_dt = raw_due.datetime
+            else:
+                due_dt = raw_due
+
+            # Remove tzinfo for comparison with utcnow
+            if hasattr(due_dt, "tzinfo") and due_dt.tzinfo is not None:
+                due_dt = due_dt.replace(tzinfo=None)
+
+            deadline = due_dt + timedelta(days=grace_days)
+            if now > deadline:
+                db.collection("users").document(uid).collection("bills").document(bill_doc.id).update({
+                    "verificationState": "drift_flagged",
+                    "updatedAt": FS_NOW,
+                })
+                flagged_total += 1
+
+    print(f"🔍 [drift_watchdog] flagged {flagged_total} bill(s) as drift_flagged")
 
 
 def _days_to_maturity(data: dict | None) -> int | None:

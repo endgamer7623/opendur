@@ -1,10 +1,7 @@
 """
 Transcription router — POST /transcribe/audio
 
-Primary:  Google Gemini 1.5 Flash STT (when quota allows)
-Fallback: faster-Whisper (local, always available)
-
-Quota routing logic is in services/quota_service.py.
+Engine: AssemblyAI (the app's only STT provider). No local fallback.
 """
 from __future__ import annotations
 
@@ -13,14 +10,18 @@ import re
 from fastapi import APIRouter, Depends, UploadFile, File
 
 from core.dependencies import get_current_uid
-from services.whisper_service import transcribe as whisper_transcribe
-from services.quota_service import should_use_cloud_stt, decrement, status as quota_status
+from services.quota_service import (
+    should_use_assemblyai_stt,
+    mark_assemblyai_exhausted,
+    decrement,
+    status as quota_status,
+)
 
 router = APIRouter(prefix="/transcribe", tags=["transcribe"])
 
-# Backstop noise filter — catches pure filler strings that Whisper sometimes
-# returns for mumbles (e.g. "um", "uh uh", "mmm").  Allows repetition so
-# "um uh um" is caught as well as a single "uh".
+# Backstop noise filter — catches pure filler strings sometimes returned for
+# mumbles (e.g. "um", "uh uh", "mmm").  Allows repetition so "um uh um" is
+# caught as well as a single "uh".
 # Word-count judgment is owned by the Flutter client (voice_service.dart
 # _isMeaningfulTranscript); this layer only catches the trivially obvious.
 _FILLER_RE = re.compile(
@@ -43,41 +44,35 @@ async def transcribe_audio(
     audio: UploadFile = File(...),
     uid: str = Depends(get_current_uid),
 ) -> dict:
-    """Transcribe WAV audio — Gemini STT when quota allows, Whisper otherwise."""
+    """Transcribe WAV audio via AssemblyAI."""
     audio_bytes = await audio.read()
 
     # Estimate duration: 16-bit mono 16 kHz ≈ 32 KB/s (minus 44-byte WAV header)
     duration_sec = max(0.0, (len(audio_bytes) - 44) / 32_000)
-    q = quota_status()
     print(
         f"  🎙️ [transcribe] /audio | uid={uid[:8]}… | "
-        f"{len(audio_bytes)//1024}KB ({duration_sec:.1f}s) | "
-        f"quota={q['remaining']} [{q['level']}]"
+        f"{len(audio_bytes)//1024}KB ({duration_sec:.1f}s)"
     )
 
-    if should_use_cloud_stt(duration_sec):
-        try:
-            from services.google_ai_service import google_transcribe
-            text = await google_transcribe(audio_bytes)
-            remaining = decrement(1)
-            if _is_noise(text):
-                print(f"  🔇 [transcribe] Noise transcript filtered (Google STT): '{text[:40]}'")
-                return {"text": "", "engine": "google_gemini"}
-            print(f"  ✅ [transcribe] Google STT ✓ | quota now {remaining}")
-            return {"text": text, "engine": "google_gemini"}
-        except Exception as e:
-            err = str(e)
-            if "429" in err and ("PerDay" in err or "depleted" in err.lower() or "prepayment" in err.lower()):
-                from services.quota_service import mark_gemini_stt_daily_exhausted
-                mark_gemini_stt_daily_exhausted()
-            print(f"  ⚠️  [transcribe] Google STT failed ({e}) — falling back to Whisper")
+    if not should_use_assemblyai_stt():
+        print("  ⚠️  [transcribe] AssemblyAI unavailable (no key or blocked)")
+        return {"text": "", "engine": "assemblyai"}
 
-    # Local fallback
-    text = await whisper_transcribe(audio_bytes)
-    if _is_noise(text):
-        print(f"  🔇 [transcribe] Noise transcript filtered: '{text[:40]}'")
-        return {"text": "", "engine": "whisper"}
-    return {"text": text, "engine": "whisper"}
+    try:
+        from services.assemblyai_service import assemblyai_transcribe
+        text = await assemblyai_transcribe(audio_bytes)
+        if _is_noise(text):
+            # Silence / filler → don't charge a quota unit.
+            print(f"  🔇 [transcribe] Noise transcript filtered: '{text[:40]}'")
+            return {"text": "", "engine": "assemblyai"}
+        decrement(1)
+        return {"text": text, "engine": "assemblyai"}
+    except Exception as e:
+        err = str(e).lower()
+        if "401" in err or "unauthorized" in err or "insufficient" in err or "quota" in err:
+            mark_assemblyai_exhausted()
+        print(f"  ⚠️  [transcribe] AssemblyAI failed ({e})")
+        return {"text": "", "engine": "assemblyai"}
 
 
 @router.get("/quota")

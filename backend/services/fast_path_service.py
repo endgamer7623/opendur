@@ -27,6 +27,8 @@ from services.computer_service import (
     minimize_window,
     open_url,
     schedule_reminder, list_reminders, cancel_reminder,
+    set_clock_timer, set_clock_alarm,
+    start_clock_stopwatch, stop_clock_stopwatch, lap_clock_stopwatch,
 )
 
 
@@ -200,6 +202,75 @@ async def try_fast_path(message: str) -> Optional[FastResult]:
         r = cancel_reminder(m.group(1))
         if r.get("cancelled"):
             return FastResult(f"Cancelled reminder: \"{r['text']}\".", [_act("cancel_reminder", {"id": m.group(1)}, r)])
+
+    # ── Clock: timer ─────────────────────────────────────────────────────────
+
+    # "set a 5 minute timer" / "5 minute timer" / "timer for 10 minutes 30 seconds"
+    m = re.search(
+        r'(?:set\s+(?:a\s+)?)?'
+        r'(?:(\d+)\s*h(?:our)?s?)?\s*'
+        r'(?:(\d+)\s*min(?:ute)?s?)?\s*'
+        r'(?:(\d+)\s*sec(?:ond)?s?)?\s*'
+        r'timer',
+        msg,
+    )
+    if not m:
+        m = re.search(
+            r'timer\s+(?:for\s+)?'
+            r'(?:(\d+)\s*h(?:our)?s?)?\s*'
+            r'(?:(\d+)\s*min(?:ute)?s?)?\s*'
+            r'(?:(\d+)\s*sec(?:ond)?s?)?',
+            msg,
+        )
+    if m and any(m.group(i) for i in (1, 2, 3)):
+        hours   = int(m.group(1) or 0)
+        minutes = int(m.group(2) or 0) + hours * 60
+        seconds = int(m.group(3) or 0)
+        label   = re.sub(r'\b(set|a|an|the|timer|for|minute[s]?|second[s]?|hour[s]?|\d+)\b', '', msg).strip() or "Timer"
+        r = set_clock_timer(minutes, seconds, label)
+        dur = r.get("duration", f"{minutes}m")
+        return FastResult(
+            f"Timer set for {dur}. I'll notify you when it's done.",
+            [_act("set_clock_timer", {"minutes": minutes, "seconds": seconds, "label": label}, r)],
+        )
+
+    # ── Clock: alarm ──────────────────────────────────────────────────────────
+
+    # "set alarm for 7:30 AM" / "alarm at 6 30" / "wake me at 7"
+    m = re.search(
+        r'(?:set\s+(?:an?\s+)?)?alarm\s+(?:for|at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?',
+        msg,
+    )
+    if not m:
+        m = re.search(
+            r'wake\s+(?:me\s+)?(?:up\s+)?at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?',
+            msg,
+        )
+    if m:
+        hour    = int(m.group(1))
+        minute  = int(m.group(2) or 0)
+        am_pm   = (m.group(3) or "").upper()
+        label   = re.sub(r'\b(set|an?|alarm|for|at|wake|me|up|\d+|am|pm|:)\b', '', msg).strip() or "Alarm"
+        r = set_clock_alarm(hour, minute, label, am_pm)
+        if r.get("set"):
+            return FastResult(
+                f"Alarm set for {r['time']}.",
+                [_act("set_clock_alarm", {"hour": hour, "minute": minute, "am_pm": am_pm, "label": label}, r)],
+            )
+
+    # ── Clock: stopwatch ──────────────────────────────────────────────────────
+
+    if re.search(r'\b(start|begin|run|go)\b.{0,10}\bstopwatch\b', msg) or msg in ("stopwatch", "start stopwatch"):
+        r = start_clock_stopwatch()
+        return FastResult("Stopwatch started.", [_act("start_clock_stopwatch", {}, r)])
+
+    if re.search(r'\b(stop|pause|halt)\b.{0,10}\bstopwatch\b', msg):
+        r = stop_clock_stopwatch()
+        return FastResult("Stopwatch stopped.", [_act("stop_clock_stopwatch", {}, r)])
+
+    if re.search(r'\blap\b.{0,10}\bstopwatch\b|\bstopwatch\b.{0,10}\blap\b', msg):
+        r = lap_clock_stopwatch()
+        return FastResult("Lap recorded.", [_act("lap_clock_stopwatch", {}, r)])
 
     # ── Spotify playback controls ─────────────────────────────────────────────
 

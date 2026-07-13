@@ -13,5 +13,28 @@
         "statusBar.noFolderForeground": "#FEFCFD"
     },
     "java.configuration.updateBuildConfiguration": "interactive",
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    
+    // C++ IntelliSense configuration for Flutter Windows
+    "C_Cpp.default.includePath": [
+        "${workspaceFolder}/**",
+        "${workspaceFolder}/windows",
+        "${workspaceFolder}/windows/runner",
+        "${workspaceFolder}/windows/flutter",
+        "${workspaceFolder}/windows/flutter/ephemeral",
+        "${workspaceFolder}/windows/flutter/ephemeral/cpp_include",
+        "${workspaceFolder}/windows/flutter/ephemeral/cpp_include/flutter"
+    ],
+    "C_Cpp.default.defines": [
+        "_DEBUG",
+        "UNICODE",
+        "_UNICODE",
+        "FLUTTER_WINDOWS",
+        "NOMINMAX"
+    ],
+    "C_Cpp.default.cppStandard": "c++17",
+    "C_Cpp.default.intelliSenseMode": "windows-msvc-x64",
+    "C_Cpp.default.compilerPath": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe",
+    "C_Cpp.errorSquiggles": "enabled",
+    "cmake.sourceDirectory": "C:/opendur/linux"
 }

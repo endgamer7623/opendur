@@ -153,7 +153,7 @@ class MistralOpinionService {
     if (triggerType == null) return null;
 
     // ── HTTP call to backend ─────────────────────────────────────────────
-    final moodBand = _readMoodBand();
+    final moodBand = Mode0PersonalityService.instance.moodBand;
     try {
       final res = await ApiService.instance
           .post<Map<String, dynamic>>(
@@ -247,18 +247,6 @@ class MistralOpinionService {
     }
     // Default: only on generic conversation / web search
     return actionType == 'generic_done' || actionType == 'search_web';
-  }
-
-  // Derives the mood band from the public mood.value field so this service
-  // has no dependency on any getter added to Mode0PersonalityService.
-  // Thresholds mirror the private constants in mode0_personality_service.dart.
-  String _readMoodBand() {
-    final v = Mode0PersonalityService.instance.mood.value;
-    if (v >= 50.0) return 'happy';
-    if (v >= 15.0) return 'funny';
-    if (v >= -14.0) return 'neutral';
-    if (v >= -49.0) return 'annoyed';
-    return 'lazy';
   }
 
   // ── Asset loading ─────────────────────────────────────────────────────────

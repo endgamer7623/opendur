@@ -1,9 +1,12 @@
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
 
+_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=_ENV_PATH, extra="ignore")
 
     firebase_project_id: str = "opendur-app"
     firebase_service_account_key: str = "./serviceAccountKey.json"
@@ -11,7 +14,8 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
-    elevenlabs_api_key: str = ""
+    elevenlabs_api_key: str = ""       # primary TTS
+    assemblyai_api_key: str = ""       # primary STT
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b"
     ollama_api_key: str = ""
@@ -25,6 +29,12 @@ class Settings(BaseSettings):
     mistral_model: str = "mistral-medium-latest"
     # Master toggle — set ENABLE_OPINION_LAYER=false in .env for pure offline mode.
     enable_opinion_layer: bool = True
+
+    spotify_client_id: str = ""
+    spotify_client_secret: str = ""
+
+    gmail_client_id: str = ""
+    gmail_client_secret: str = ""
 
     secret_key: str = "dev-secret-key"
     environment: str = "development"

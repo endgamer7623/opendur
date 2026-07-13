@@ -33,6 +33,10 @@ from routers.tts import router as tts_router
 from routers.news import router as news_router
 from routers.insight import router as insight_router
 from routers.spotify_auth import router as spotify_router
+from routers.health import router as health_router
+from routers.evidence import router as evidence_router
+from routers.gmail_auth import router as gmail_router
+from routers.sports import router as sports_router
 from services.scheduler import create_scheduler
 
 settings = get_settings()
@@ -86,6 +90,10 @@ app.include_router(tts_router, prefix=API_PREFIX)
 app.include_router(news_router, prefix=API_PREFIX)
 app.include_router(insight_router, prefix=API_PREFIX)
 app.include_router(spotify_router, prefix=API_PREFIX)
+app.include_router(health_router, prefix=API_PREFIX)
+app.include_router(evidence_router, prefix=API_PREFIX)
+app.include_router(gmail_router, prefix=API_PREFIX)
+app.include_router(sports_router, prefix=API_PREFIX)
 
 
 @app.get("/")

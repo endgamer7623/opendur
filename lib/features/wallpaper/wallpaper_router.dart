@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:opendur/features/ai_assistant/presentation/dur_chat_screen.dart';
+import 'package:opendur/features/bills/domain/bill_model.dart';
 import 'package:opendur/features/bills/presentation/add_bill_screen.dart';
+import 'package:opendur/features/bills/presentation/bill_detail_screen.dart';
 import 'package:opendur/features/bills/presentation/bills_screen.dart';
 import 'package:opendur/features/dashboard/presentation/dashboard_screen.dart';
+import 'package:opendur/features/income/presentation/income_history_screen.dart';
+import 'package:opendur/features/income/presentation/record_income_screen.dart';
 import 'package:opendur/features/investments/domain/investment_model.dart';
 import 'package:opendur/features/investments/presentation/add_investment_screen.dart';
 import 'package:opendur/features/investments/presentation/investment_detail_screen.dart';
@@ -44,6 +48,13 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
               GoRoute(
                 path: 'add',
                 builder: (_, _) => const AddBillScreen(),
+              ),
+              GoRoute(
+                path: ':id',
+                builder: (context, state) => BillDetailScreen(
+                  billId: state.pathParameters['id']!,
+                  initial: state.extra as BillModel?,
+                ),
               ),
             ],
           ),
@@ -93,6 +104,16 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
         ],
       ),
 
+      // Income (outside shell)
+      GoRoute(
+        path: '/income/record',
+        builder: (_, _) => const RecordIncomeScreen(),
+      ),
+      GoRoute(
+        path: '/income/history',
+        builder: (_, _) => const IncomeHistoryScreen(),
+      ),
+
       // Settings outside shell
       GoRoute(
         path: '/settings',
@@ -112,70 +133,14 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
   );
 });
 
-// ── Panel shell with compact bottom nav ───────────────────────────────────────
+// ── Panel shell (no bottom nav) ───────────────────────────────────────────────
 
 class _PanelShell extends StatelessWidget {
   final Widget child;
   const _PanelShell({required this.child});
 
-  static const _tabs = [
-    '/dashboard',
-    '/bills',
-    '/savings',
-    '/investments',
-    '/dur',
-    '/trading',
-  ];
-
-  int _activeIndex(BuildContext context) {
-    final loc = GoRouterState.of(context).matchedLocation;
-    for (int i = 0; i < _tabs.length; i++) {
-      if (loc.startsWith(_tabs[i])) return i;
-    }
-    return 0;
-  }
-
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: child,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _activeIndex(context),
-        labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
-        onDestinationSelected: (i) => context.go(_tabs[i]),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.credit_card_outlined),
-            selectedIcon: Icon(Icons.credit_card_rounded),
-            label: 'Bills',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.account_balance_wallet_outlined),
-            selectedIcon: Icon(Icons.account_balance_wallet_rounded),
-            label: 'Savings',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.trending_up_outlined),
-            selectedIcon: Icon(Icons.trending_up_rounded),
-            label: 'Invest',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.auto_awesome_outlined),
-            selectedIcon: Icon(Icons.auto_awesome),
-            label: 'Dur',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.candlestick_chart_outlined),
-            selectedIcon: Icon(Icons.candlestick_chart_rounded),
-            label: 'Trades',
-          ),
-        ],
-      ),
-    );
+    return Scaffold(body: child);
   }
 }

@@ -1,8 +1,20 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:opendur/core/utils/timestamp_converter.dart';
+import 'package:opendur/features/bills/domain/verification_state.dart';
 
 part 'bill_model.freezed.dart';
 part 'bill_model.g.dart';
+
+class _VerificationStateConverter
+    implements JsonConverter<VerificationState, String?> {
+  const _VerificationStateConverter();
+
+  @override
+  VerificationState fromJson(String? json) => VerificationState.fromJson(json);
+
+  @override
+  String toJson(VerificationState state) => state.toJson();
+}
 
 enum BillFrequency { daily, weekly, biweekly, monthly, quarterly, annual, once }
 
@@ -59,6 +71,14 @@ class BillModel with _$BillModel {
     @Default('') String notes,
     @TimestampConverter() required DateTime createdAt,
     @TimestampConverter() required DateTime updatedAt,
+    // Verification layer
+    @_VerificationStateConverter()
+    @Default(VerificationState.attested)
+    VerificationState verificationState,
+    String? verifiedEvidenceId,
+    @TimestampConverter() DateTime? verifiedAt,
+    @Default([]) List<String> expectedCounterparties,
+    String? paymentMethodHint,
   }) = _BillModel;
 
   factory BillModel.fromJson(Map<String, dynamic> json) =>

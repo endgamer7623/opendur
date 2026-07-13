@@ -49,16 +49,20 @@ The Flutter app reads Firestore directly (real-time SDK) for most data. The Fast
 └──────────────────────────┘    │  /auth  /bills  /savings          │
              ▲                  │  /investments  /income            │
              │ firebase-admin   │  /allocation  /assistant          │
-             │ SDK writes       │  /settings  /rates                │
-┌────────────┴─────────────┐    │  /trades  /computer               │
+             │ SDK writes       │  /settings  /rates  /evidence     │
+┌────────────┴─────────────┐    │  /trades  /computer  /gmail       │
 │    Firebase Auth         │    │  /transcribe  /news  /insight     │
-│  (ID token verification) │    │                                   │
+│  (ID token verification) │    │  /sports  /health  /spotify       │
 └──────────────────────────┘    │  LLM chain:                       │
                                 │    Claude sonnet-4-6 (primary)    │
                                 │    GPT-4o (fallback)              │
-                                │    Ollama local (last resort, 25s)│
-                                │  Allocation Engine (pure fn)      │
+                                │    Ollama local/cloud (25s max)   │
+                                │  Allocation v3 — LLM decides fully│
+                                │  Evidence & Reconciliation        │
+                                │    (SMS/Gmail → fuzzy match)      │
+                                │  Tier-2 Opinions (Mistral Medium) │
                                 │  Trading Intel (web_search)       │
+                                │  API Health + Quota tracking      │
                                 │  APScheduler (daily jobs)         │
                                 └───────────────────────────────────┘
                     ┌──────────────────────────────────┐
@@ -241,18 +245,25 @@ POST /api/v1/computer/chat
 ```
 POST /api/v1/assistant/chat
   └─ dur_assistant.call_llm()
-  Claude (primary) → OpenAI GPT-4o (fallback) → Ollama (last resort, 30s timeout)
+  Claude + OpenAI GPT-4o + Ollama race in parallel; judge synthesises (≥2 cloud
+  candidates) or the sole survivor returns directly.
+  → executes create/update/delete/fund/allocate actions embedded in the reply
+  → background task tags the reply with a decision-detection pass (Claude Haiku)
 ```
 
-### Allocation
+### Allocation (LLM-Powered v3)
 
 ```
 POST /api/v1/allocation/run
   └─ llm_allocation_service.LLMAllocationService.decide()
   Claude (primary) → OpenAI GPT-4o (fallback)
-  → Must return valid AllocationDecision JSON
-  → allocation_engine.py executes it deterministically
+  → Returns the COMPLETE AllocationDecision JSON — amounts, reasoning, status —
+    there is no separate deterministic execution step.
+  → Router validates arithmetic (auto-corrects drift via General Savings) and
+    writes the decision straight to Firestore in one batch.
 ```
+
+Full detail: [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md).
 
 ### Trading Intelligence
 
@@ -264,27 +275,79 @@ POST /api/v1/trades/intel
   → falls back to plain call_llm() if Claude unavailable
 ```
 
+### Tier-2 Opinions
+
+```
+POST /api/v1/assistant/opinion
+  └─ routers/assistant.py::get_opinion()
+  Mistral Medium only, OpenAI-compatible client → api.mistral.ai/v1
+  4s timeout → returns "" (never an error) on timeout/disabled/missing key
+```
+
+### Evidence Matching
+
+```
+POST /api/v1/evidence/ingest   (SMS)
+POST /api/v1/evidence/sync/email (Gmail)
+  └─ services/evidence/matcher.py — rapidfuzz score against open bills
+  No LLM involved — pure fuzzy-string + amount/date heuristics
+```
+
 ---
 
-## Allocation Engine (8 Steps)
+## Allocation Engine v3 — LLM Decides Everything
 
-Pure function in `backend/services/allocation_engine.py` — no I/O, no side effects:
+`backend/services/llm_allocation_service.py` — Claude (or GPT-4o fallback) reads a full `FinancialContext` snapshot (bills, savings, investments, reserve, income history, past chat decisions) and returns a complete `AllocationDecision` JSON: per-bill, per-goal, and per-investment amounts, each with its own `reason`, plus an overall `reasoning` paragraph and short `ai_message`.
 
 ```
-Input:  FinancialContext (bills, savings goals, investments, reserve, income amount)
-Output: AllocationResult (amounts per bill/goal/investment + reserve delta + message)
+Input:  FinancialContext (bills, savings containers, investments, reserve,
+                           income event, 90-day history, past chat decisions)
+Output: AllocationDecision (amounts + reasoning per bill/goal/investment,
+                             reserve delta, status, ai_message)
 
-Step 1: Score bills by urgency (days overdue × amount weight)
-Step 2: Drain existing reserve_buffer into underfunded bills
-Step 3: Allocate fresh income to remaining bill balances
-Step 4: Refill reserve buffer (only when all bills ≥ 100% funded)
-Step 5: Emergency check — if emergency savings < 1 month expenses → priority refill
-Step 6: Savings allocation — emergency fund → goals ordered by priority score
-Step 7: Investment allocation — by targetAllocationPct weight
-Step 8: Generate status flags + AI narrative message via Claude
+1. build_financial_context() — read everything from Firestore
+2. LLMAllocationService.decide(ctx) — Claude primary, GPT-4o fallback
+3. Router validates totals sum to declared income; auto-corrects drift
+   through the "General Savings" container if off by > UGX 100
+4. One Firestore batch write; allocations/{id} stores the full decision
+5. Optional: user locks the result for 7/14/30 days (self-imposed discipline)
 ```
 
-The LLM produces an `AllocationDecision` JSON (which bills to fund, how much reserve to keep, etc.) that the engine executes. The engine is testable in isolation without any LLM or Firestore.
+**The original deterministic 8-step engine** (`backend/services/allocation_engine.py` — urgency-scored bill ranking, proportional splits, a hand-written reserve/emergency/savings/investment cascade) **still exists but is no longer called by any router.** It's a pure function (no I/O) kept for reference/testing. See [ALLOCATION_ENGINE.md § Why the Deterministic Engine Was Replaced](ALLOCATION_ENGINE.md#why-the-deterministic-engine-was-replaced) for the reasoning.
+
+Full schema, system prompt, and the spending-lock friction system: [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md).
+
+---
+
+## Evidence & Reconciliation Layer
+
+```
+SMS forward / Gmail receipt
+    ↓
+services/evidence/sms_parser.py | email_channel.py  → raw parsed transaction
+    ↓
+services/evidence/normaliser.py
+    → EvidenceEvent, doc ID = sha256(uid|amount_cents|occurred_at⌊min⌋|reference|counterparty)
+    → idempotent upsert — no read-before-write needed
+    ↓
+services/evidence/matcher.py (rapidfuzz)
+    ├─ score ≥ AUTO_MATCH_THRESHOLD → apply_match() → bill.verificationState = "verified"
+    ├─ score ≥ AMBIGUOUS_THRESHOLD  → mark_ambiguous() → user resolves manually
+    └─ below both                   → status = "unmatched"
+```
+
+Per-bill `verificationState` (`attested | evidence_pending | verified | drift_flagged | not_applicable`) is surfaced in the Bills tab so "paid" and "proven paid" are visually distinct. `GET /evidence/reconciliation` aggregates verification-state counts plus ambiguous/unmatched event counts and the latest known balance per `accountHint`.
+
+---
+
+## API Health & Quota Tracking
+
+`GET /health/apis` (no auth) drives the sidebar's `ApiStatusWidget` — 8 dots (`claude, assemblyai, mistral, openai, elevenlabs, ollama, firebase, spotify`), red/yellow/green. Two in-memory trackers feed it:
+
+- `services/api_credit_tracker.py` — any LLM call that hits a billing/quota error calls `mark_no_credits(api)`; cleared on the next successful call.
+- `services/quota_service.py` — the same block-flag pattern for AssemblyAI (STT) and ElevenLabs (TTS), plus the shared 300-unit/month usage budget persisted to `backend/quota_state.json`.
+
+Both reset on backend restart by design — a stale red dot after a manual credit top-up would be worse than a brief re-check.
 
 ---
 
@@ -292,12 +355,12 @@ The LLM produces an `AllocationDecision` JSON (which bills to fund, how much res
 
 `backend/services/scheduler.py` runs APScheduler jobs on the FastAPI lifespan:
 
-| Job | Schedule (JST) | Action |
+| Job | Schedule | Action |
 |-----|---------------|--------|
 | Bill reminders | 08:00 daily | FCM push for bills due within configured days |
 | Auto-pay | 06:00 daily | Marks `autoPay=true` bills as paid when due |
 | Underfunded alert | 09:00 daily | FCM push if any bill < 100% funded |
-| USE price sync | Weekly | Uganda Securities Exchange share prices |
+| USE price sync | Sunday 02:00 | Uganda Securities Exchange share prices (`services/use_price_service.py`) |
 
 **BillResetService** (Flutter) runs on every `AppLifecycleState.resumed`: marks paid bills as unpaid and advances `nextDueDate` forward when the due date has passed.
 
@@ -326,6 +389,9 @@ users/{uid}/
     allocatedAmount: number
     category: string
     notes: string
+    verificationState: string // "attested" | "evidence_pending" | "verified" |
+                               // "drift_flagged" | "not_applicable"
+    expectedCounterparties: string[]  // SMS/email sender strings that count as evidence
 
   income/{id}
     source: string
@@ -349,26 +415,37 @@ users/{uid}/
     targetAllocationPct: number
     maturityDate: timestamp | null
 
-  allocations/{id}
-    incomeId: string
-    totalIncome: number
-    billsAllocated: number
-    savingsAllocated: number
-    investmentsAllocated: number
-    reserveAdded: number
+  allocations/{id}           // full LLM AllocationDecision snapshot (see ALLOCATION_ENGINE.md)
+    income_id: string | null
+    total_income: number
+    bills_allocated: number
+    savings_allocated: number
+    investments_allocated: number
+    reserve_added: number
     status: string
-    aiMessage: string
-    createdAt: timestamp
+    reasoning: string
+    ai_message: string
+    model_used: string        // "claude-sonnet-4-6" | "gpt-4o"
+    bills_detail: list
+    savings_detail: list
+    investment_detail: list
+    lockUntil: timestamp | null      // self-imposed spending lock
+    overrideAttempts: number
+    created_at: timestamp
 
-  reserve_buffer              // single document
-    amount: number
-    updatedAt: timestamp
+  wallet/reserve               // single document — NOT "reserve_buffer"
+    balance: number
+    last_updated: timestamp
 
   chat_messages/{id}
     role: string              // "user" | "assistant"
     content: string
     timestamp: timestamp
     context: string           // "finance" | "computer"
+    contextTags: string[]     // ["finance","trading","goals","uni"]
+    decisionMade: bool
+    decisionType: string
+    decisionSummary: string
 
   trades/{id}
     symbol: string
@@ -384,6 +461,22 @@ users/{uid}/
     actions: list
     timestamp: timestamp
     mode: string
+
+  evidence/{dedupeHash}        // doc ID IS the dedupe hash — idempotent upserts
+    uid: string
+    channel: string            // "email" | "sms_auto" | "sms_forward" | "statement"
+    direction: string          // "debit" | "credit"
+    amount: number
+    currency: string
+    counterparty: string
+    reference: string | null
+    accountHint: string | null
+    balanceAfter: number | null
+    occurredAt: timestamp
+    rawText: string | null     // truncated to 500 chars
+    status: string             // "unmatched" | "matched" | "ambiguous" | "ignored"
+    matchedBillId: string | null
+    matchScore: number | null
 ```
 
 ---
@@ -401,3 +494,11 @@ users/{uid}/
 5. **WebView is platform-conditional.** `webview_flutter` and `webview_windows` have no cross-platform implementations. All chart widget code must be guarded by `defaultTargetPlatform == TargetPlatform.windows`.
 
 6. **Google URL host check uses `urlparse().netloc`.** Never `"google" in full_url` — UTM params break this.
+
+7. **The reserve buffer lives at `wallet/reserve`, not `reserve_buffer`.** The single-document path changed when the allocation router was rewritten for v3 — don't reintroduce the old path name.
+
+8. **Allocation is LLM-decided, not rule-executed.** `services/allocation_engine.py`'s deterministic 8-step function still exists but is dead code — the live `/allocation/run` path lets Claude/GPT-4o produce the entire decision. Don't assume a bug in "the allocation engine" is in that file; check `llm_allocation_service.py` and the system prompt in `models/allocation_decision.py` first.
+
+9. **Evidence dedupe hash is content-addressed, not random.** `EvidenceEvent.make_dedupe_hash()` floors `occurred_at` to the minute — the same transaction reported via SMS and Gmail in the same minute must collapse to one document. Don't switch this to a UUID; it would break idempotency.
+
+10. **AssemblyAI is the only STT provider.** There is no local Whisper/Gemini fallback in the current codebase (both were removed) — a missing or blocked `ASSEMBLYAI_API_KEY` disables voice input entirely rather than degrading to a local engine.

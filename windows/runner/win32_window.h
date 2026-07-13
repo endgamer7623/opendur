@@ -8,6 +8,15 @@
 #include <string>
 #include <vector>
 
+// Forward declarations for Flutter method channel types
+namespace flutter {
+class EncodableValue;
+template <typename T>
+class MethodCall;
+template <typename T>
+class MethodResult;
+}  // namespace flutter
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling
@@ -80,6 +89,11 @@ class Win32Window {
   // Called from the platform channel; triggers a repaint of the notch window.
   void UpdateNotchDisplay(bool is_listening, double sound_level,
                           const wchar_t* text);
+
+  // Handle method channel calls from Flutter.
+  // Using EncodableValue for the result type.
+  void HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
+                        std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 
  protected:
   // Processes and route salient window messages for mouse handling,

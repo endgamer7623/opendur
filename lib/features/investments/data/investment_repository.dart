@@ -16,28 +16,34 @@ class InvestmentRepository {
   // ── Streams ───────────────────────────────────────────────────────────────
 
   Stream<List<InvestmentModel>> watchAll() {
+    // No orderBy — compound queries trigger a Firestore Windows threading bug
+    // where the C++ SDK delivers callbacks on a non-platform thread, crashing
+    // the app. Sort in Dart instead.
     return _firebase
         .investments(_uid)
-        .orderBy('purchaseDate', descending: true)
         .snapshots()
-        .map(
-          (snap) => snap.docs
+        .map((snap) {
+          final items = snap.docs
               .map((d) => InvestmentModel.fromJson({...d.data(), 'id': d.id}))
-              .toList(),
-        );
+              .toList();
+          items.sort((a, b) => b.purchaseDate.compareTo(a.purchaseDate));
+          return items;
+        });
   }
 
   Stream<List<InvestmentModel>> watchInactive() {
+    // No orderBy — same Windows threading issue. Filter and sort in Dart.
     return _firebase
         .investments(_uid)
         .where('isActive', isEqualTo: false)
-        .orderBy('updatedAt', descending: true)
         .snapshots()
-        .map(
-          (snap) => snap.docs
+        .map((snap) {
+          final items = snap.docs
               .map((d) => InvestmentModel.fromJson({...d.data(), 'id': d.id}))
-              .toList(),
-        );
+              .toList();
+          items.sort((a, b) => (b.updatedAt ?? DateTime(0)).compareTo(a.updatedAt ?? DateTime(0)));
+          return items;
+        });
   }
 
   Stream<List<InvestmentModel>> watchByType(AssetType type) {

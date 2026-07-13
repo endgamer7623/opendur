@@ -26,6 +26,19 @@ _$BillModelImpl _$$BillModelImplFromJson(Map<String, dynamic> json) =>
       notes: json['notes'] as String? ?? '',
       createdAt: const TimestampConverter().fromJson(json['createdAt']),
       updatedAt: const TimestampConverter().fromJson(json['updatedAt']),
+      verificationState: json['verificationState'] == null
+          ? VerificationState.attested
+          : const _VerificationStateConverter().fromJson(
+              json['verificationState'] as String?,
+            ),
+      verifiedEvidenceId: json['verifiedEvidenceId'] as String?,
+      verifiedAt: const TimestampConverter().fromJson(json['verifiedAt']),
+      expectedCounterparties:
+          (json['expectedCounterparties'] as List<dynamic>?)
+              ?.map((e) => e as String)
+              .toList() ??
+          const [],
+      paymentMethodHint: json['paymentMethodHint'] as String?,
     );
 
 Map<String, dynamic> _$$BillModelImplToJson(_$BillModelImpl instance) =>
@@ -44,6 +57,16 @@ Map<String, dynamic> _$$BillModelImplToJson(_$BillModelImpl instance) =>
       'notes': instance.notes,
       'createdAt': const TimestampConverter().toJson(instance.createdAt),
       'updatedAt': const TimestampConverter().toJson(instance.updatedAt),
+      'verificationState': const _VerificationStateConverter().toJson(
+        instance.verificationState,
+      ),
+      'verifiedEvidenceId': instance.verifiedEvidenceId,
+      'verifiedAt': _$JsonConverterToJson<dynamic, DateTime>(
+        instance.verifiedAt,
+        const TimestampConverter().toJson,
+      ),
+      'expectedCounterparties': instance.expectedCounterparties,
+      'paymentMethodHint': instance.paymentMethodHint,
     };
 
 const _$BillFrequencyEnumMap = {
@@ -64,3 +87,8 @@ const _$BillCategoryEnumMap = {
   BillCategory.insurance: 'insurance',
   BillCategory.other: 'other',
 };
+
+Json? _$JsonConverterToJson<Json, Value>(
+  Value? value,
+  Json? Function(Value value) toJson,
+) => value == null ? null : toJson(value);

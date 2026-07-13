@@ -5,16 +5,23 @@ import 'package:opendur/core/constants/app_colors.dart';
 import 'package:opendur/core/constants/app_text_styles.dart';
 import 'package:opendur/core/router/app_router.dart';
 import 'package:opendur/core/utils/currency_formatter.dart';
+import 'package:opendur/features/dashboard/presentation/dashboard_screen.dart'
+    show showNavMenu;
 import 'package:opendur/features/investments/domain/investment_model.dart';
 import 'package:opendur/features/investments/presentation/investment_providers.dart';
 import 'package:opendur/shared/widgets/empty_state.dart';
 import 'package:opendur/shared/widgets/loading_shimmer.dart';
 import 'package:opendur/core/services/proactive_service.dart';
 import 'package:opendur/core/services/voice_service.dart';
-import 'package:opendur/shared/widgets/opendur_app_bar.dart';
 import 'widgets/asset_card.dart';
 import 'widgets/portfolio_pie_chart.dart';
 import 'widgets/roi_badge.dart';
+
+// ── BNPL-style dark palette (shared look with the Home / Bills screens) ──────
+const _bg = Color(0xFF0B0B0D);
+const _surface = Color(0xFF161719);
+const _cardBorder = Color(0x14FFFFFF);
+const _accent = AppColors.investmentsColor; // gold
 
 class InvestmentsScreen extends ConsumerStatefulWidget {
   const InvestmentsScreen({super.key});
@@ -54,24 +61,41 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
     final maturingSoon = ref.watch(maturingSoonProvider);
 
     return Scaffold(
-      appBar: OpenDurAppBar(
-        title: 'Investment Wallet',
+      backgroundColor: _bg,
+      appBar: AppBar(
+        backgroundColor: _bg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        automaticallyImplyLeading: false,
+        title: const Text(
+          'Investment Wallet',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.sync_rounded),
+            icon: const Icon(Icons.sync_rounded, color: Colors.white),
             tooltip: 'Sync USE prices',
             onPressed: () => _syncPrices(context, ref),
           ),
           IconButton(
-            icon: const Icon(Icons.bar_chart_rounded),
+            icon: const Icon(Icons.bar_chart_rounded, color: Colors.white),
             tooltip: 'Portfolio history',
             onPressed: () => context.push(AppRoutes.portfolioHistory),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 12),
+            child: _GridMenuButton(onTap: () => showNavMenu(context)),
           ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => context.push(AppRoutes.addInvestment),
-        backgroundColor: AppColors.investmentsColor,
+        backgroundColor: _accent,
+        foregroundColor: Colors.white,
         icon: const Icon(Icons.add_rounded),
         label: const Text(''),
       ),
@@ -112,10 +136,11 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
                   controller: _tabController,
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
-                  labelColor: AppColors.investmentsColor,
-                  unselectedLabelColor: AppColors.lightTextSecondary,
-                  indicatorColor: AppColors.investmentsColor,
+                  labelColor: _accent,
+                  unselectedLabelColor: Colors.white54,
+                  indicatorColor: _accent,
                   indicatorSize: TabBarIndicatorSize.label,
+                  dividerColor: _cardBorder,
                   tabs: _tabs.map((t) => Tab(text: t)).toList(),
                   onTap: (_) => setState(() {}),
                 ),
@@ -185,8 +210,9 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
             count > 0
                 ? 'Updated prices for $count investment${count == 1 ? '' : 's'}'
                 : 'No live-priced investments to update',
+            style: const TextStyle(color: Colors.white),
           ),
-          backgroundColor: AppColors.lightSurface,
+          backgroundColor: const Color(0xFF1B1B1E),
         ),
       );
     }
@@ -196,9 +222,63 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
     await ref.read(investmentRepositoryProvider).seedSampleData();
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sample Ugandan investments loaded')),
+        const SnackBar(
+          content: Text(
+            'Sample Ugandan investments loaded',
+            style: TextStyle(color: Colors.white),
+          ),
+          backgroundColor: Color(0xFF1B1B1E),
+        ),
       );
     }
+  }
+}
+
+// ── Grid menu button (opens the slide-up nav popup, same as Home / Bills) ────
+
+class _GridMenuButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _GridMenuButton({required this.onTap});
+
+  Widget _tile() => Container(
+    width: 7,
+    height: 7,
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: 0.85),
+      borderRadius: BorderRadius.circular(2),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: const BoxDecoration(
+          color: Color(0xFF1B1B1E),
+          shape: BoxShape.circle,
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [_tile(), const SizedBox(width: 3), _tile()],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [_tile(), const SizedBox(width: 3), _tile()],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -214,20 +294,17 @@ class _PortfolioOverviewCard extends StatelessWidget {
       margin: const EdgeInsets.all(16),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: AppColors.lightSurface,
+        color: _surface,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0A000000),
-            blurRadius: 12,
-            offset: Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: _cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Total portfolio value', style: AppTextStyles.labelSmall),
+          Text(
+            'Total portfolio value',
+            style: AppTextStyles.labelSmall.copyWith(color: Colors.white54),
+          ),
           const SizedBox(height: 6),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -235,16 +312,14 @@ class _PortfolioOverviewCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   CurrencyFormatter.format(summary.totalCurrentValue),
-                  style: AppTextStyles.amountLarge.copyWith(
-                    color: AppColors.investmentsColor,
-                  ),
+                  style: AppTextStyles.amountLarge.copyWith(color: _accent),
                 ),
               ),
               RoiBadge(roiPct: summary.overallRoiPct, large: true),
             ],
           ),
           const SizedBox(height: 14),
-          const Divider(height: 1),
+          const Divider(height: 1, color: _cardBorder),
           const SizedBox(height: 14),
           Row(
             children: [
@@ -286,12 +361,15 @@ class _MiniStat extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: AppTextStyles.labelXSmall),
+          Text(
+            label,
+            style: AppTextStyles.labelXSmall.copyWith(color: Colors.white38),
+          ),
           const SizedBox(height: 2),
           Text(
             value,
             style: AppTextStyles.labelMedium.copyWith(
-              color: valueColor ?? AppColors.lightTextPrimary,
+              color: valueColor ?? Colors.white,
             ),
           ),
         ],
@@ -313,7 +391,10 @@ class _PieChartSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Allocation', style: AppTextStyles.headlineSmall),
+          Text(
+            'Allocation',
+            style: AppTextStyles.headlineSmall.copyWith(color: Colors.white),
+          ),
           const SizedBox(height: 12),
           PortfolioPieChart(valueByType: summary.valueByType),
           const SizedBox(height: 8),
@@ -359,7 +440,7 @@ class _LegendItem extends StatelessWidget {
         const SizedBox(width: 4),
         Text(
           '${assetType.icon} ${pct.toStringAsFixed(1)}%',
-          style: AppTextStyles.labelSmall,
+          style: AppTextStyles.labelSmall.copyWith(color: Colors.white70),
         ),
       ],
     );
@@ -380,7 +461,7 @@ class _LegendItem extends StatelessWidget {
       case 'Alternative':
         return const Color(0xFF22C55E);
       default:
-        return AppColors.lightBorder;
+        return Colors.white24;
     }
   }
 }
@@ -394,11 +475,14 @@ class _InvestmentList extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (investments.isEmpty) {
-      return const SliverToBoxAdapter(
+      return SliverToBoxAdapter(
         child: Center(
           child: Padding(
-            padding: EdgeInsets.all(32),
-            child: Text('No investments in this category'),
+            padding: const EdgeInsets.all(32),
+            child: Text(
+              'No investments in this category',
+              style: AppTextStyles.bodyMedium.copyWith(color: Colors.white54),
+            ),
           ),
         ),
       );
@@ -435,7 +519,7 @@ class _InvestmentList extends ConsumerWidget {
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.lightSurface,
+      backgroundColor: const Color(0xFF1B1B1E),
       isScrollControlled: true,
       builder: (_) => Padding(
         padding: EdgeInsets.only(
@@ -450,20 +534,21 @@ class _InvestmentList extends ConsumerWidget {
           children: [
             Text(
               'Update price — ${inv.name}',
-              style: AppTextStyles.headlineSmall,
+              style: AppTextStyles.headlineSmall.copyWith(color: Colors.white),
             ),
             const SizedBox(height: 4),
             Text(
               'Current: UGX ${inv.currentPricePerUnit.toStringAsFixed(0)}/unit',
-              style: AppTextStyles.bodySmall,
+              style: AppTextStyles.bodySmall.copyWith(color: Colors.white54),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: controller,
               keyboardType: TextInputType.number,
               autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'New price per unit (UGX)',
+              style: const TextStyle(color: Colors.white),
+              decoration: _sheetInputDecoration(
+                label: 'New price per unit (UGX)',
                 prefixText: 'UGX ',
               ),
             ),
@@ -471,6 +556,10 @@ class _InvestmentList extends ConsumerWidget {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _accent,
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: () async {
                   final price = double.tryParse(controller.text);
                   if (price == null || price <= 0) return;
@@ -500,7 +589,7 @@ class _InvestmentList extends ConsumerWidget {
 
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.lightSurface,
+      backgroundColor: const Color(0xFF1B1B1E),
       isScrollControlled: true,
       builder: (_) => Padding(
         padding: EdgeInsets.only(
@@ -515,34 +604,40 @@ class _InvestmentList extends ConsumerWidget {
           children: [
             Text(
               'Update valuation — ${inv.name}',
-              style: AppTextStyles.headlineSmall,
+              style: AppTextStyles.headlineSmall.copyWith(color: Colors.white),
             ),
             const SizedBox(height: 4),
             Text(
               'Last: ${CurrencyFormatter.format(inv.currentValue, currency: inv.currency)}',
-              style: AppTextStyles.bodySmall,
+              style: AppTextStyles.bodySmall.copyWith(color: Colors.white54),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: valueController,
               keyboardType: TextInputType.number,
               autofocus: true,
-              decoration: InputDecoration(
-                labelText: 'Current estimated value (${inv.currency})',
+              style: const TextStyle(color: Colors.white),
+              decoration: _sheetInputDecoration(
+                label: 'Current estimated value (${inv.currency})',
                 prefixText: '${inv.currency} ',
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: noteController,
-              decoration: const InputDecoration(
-                labelText: 'Note (e.g. "Valuation after harvest")',
+              style: const TextStyle(color: Colors.white),
+              decoration: _sheetInputDecoration(
+                label: 'Note (e.g. "Valuation after harvest")',
               ),
             ),
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _accent,
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: () async {
                   final value = double.tryParse(valueController.text);
                   if (value == null || value <= 0) return;
@@ -561,6 +656,22 @@ class _InvestmentList extends ConsumerWidget {
   }
 }
 
+// Dark input decoration for the update sheets.
+InputDecoration _sheetInputDecoration({required String label, String? prefixText}) {
+  return InputDecoration(
+    labelText: label,
+    prefixText: prefixText,
+    labelStyle: const TextStyle(color: Colors.white54),
+    prefixStyle: const TextStyle(color: Colors.white70),
+    enabledBorder: const OutlineInputBorder(
+      borderSide: BorderSide(color: Colors.white24),
+    ),
+    focusedBorder: const OutlineInputBorder(
+      borderSide: BorderSide(color: _accent),
+    ),
+  );
+}
+
 // ── Maturing soon banner ──────────────────────────────────────────────────────
 
 class _MaturingBanner extends StatelessWidget {
@@ -574,9 +685,9 @@ class _MaturingBanner extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.warning.withOpacity(0.08),
+        color: AppColors.warning.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.warning.withOpacity(0.4)),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.4)),
       ),
       child: Row(
         children: [
@@ -598,7 +709,7 @@ class _MaturingBanner extends StatelessWidget {
                 Text(
                   'Tap to review and plan your rollover strategy.',
                   style: AppTextStyles.bodySmall.copyWith(
-                    color: AppColors.lightTextSecondary,
+                    color: Colors.white54,
                   ),
                 ),
               ],
@@ -631,19 +742,25 @@ class _EmptyInvestments extends StatelessWidget {
           children: [
             const Text('📈', style: TextStyle(fontSize: 48)),
             const SizedBox(height: 16),
-            Text('No investments yet', style: AppTextStyles.headlineMedium),
+            Text(
+              'No investments yet',
+              style:
+                  AppTextStyles.headlineMedium.copyWith(color: Colors.white),
+            ),
             const SizedBox(height: 8),
             Text(
               'Track your T-Bills, shares, real estate, and more.',
-              style: AppTextStyles.bodyMedium.copyWith(
-                color: AppColors.lightTextSecondary,
-              ),
+              style: AppTextStyles.bodyMedium.copyWith(color: Colors.white54),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _accent,
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: onAddManually,
                 child: const Text('Add Investments'),
               ),
@@ -652,6 +769,10 @@ class _EmptyInvestments extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _accent,
+                  side: const BorderSide(color: _accent),
+                ),
                 onPressed: onSeedData,
                 child: const Text('Load sample Ugandan data'),
               ),

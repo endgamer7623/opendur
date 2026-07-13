@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:opendur/core/services/api_service.dart';
+import 'package:opendur/core/services/mode0_personality_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
@@ -16,7 +17,7 @@ class VoiceService {
 
   final _tts = FlutterTts();
   final _recorder = AudioRecorder();
-  AudioPlayer? _audioPlayer;   // plays Google TTS WAV audio
+  AudioPlayer? _audioPlayer; // plays Google TTS WAV audio
 
   bool _ttsReady = false;
 
@@ -47,7 +48,7 @@ class VoiceService {
   static const double _speechThresholdDb = -33.0;
   static const int _silenceMs = 1000;
   static const int _minSpeechMs = 400;
-  static const int _maxSpeechMs = 3500;
+  static const int _maxSpeechMs = 5000;
   static const int _maxRecordingMs = 5000;
 
   // ── Finance panel command detection ──────────────────────────────────────
@@ -56,8 +57,12 @@ class VoiceService {
   /// Emits true to open the finance panel, false to close it.
   Stream<bool> get financePanelStream => _financePanelCtrl.stream;
 
+  /// Programmatically open/close the finance panel through the same channel the
+  /// voice commands use, so UnifiedScreen runs its animated transition.
+  void setFinancePanel(bool open) => _financePanelCtrl.add(open);
+
   static const _showFinancePhrases = [
-    'finances',   // any utterance containing this word opens the panel
+    'finances', // any utterance containing this word opens the panel
     'finance',
     'financial',
   ];
@@ -83,6 +88,14 @@ class VoiceService {
   }
 
   // ── TTS ───────────────────────────────────────────────────────────────────
+
+  static const _ttsBandVoice = {
+    'happy': {'pitch': 1.10, 'rate': 0.52},
+    'funny': {'pitch': 1.05, 'rate': 0.50},
+    'neutral': {'pitch': 1.00, 'rate': 0.50},
+    'annoyed': {'pitch': 0.95, 'rate': 0.48},
+    'lazy': {'pitch': 0.90, 'rate': 0.42},
+  };
 
   Future<void> initTts() async {
     if (_ttsReady) return;
@@ -126,20 +139,28 @@ class VoiceService {
         }
       }
 
-      pick ??= voices.where((v) {
-        final n = (v['name'] as String? ?? '').toLowerCase();
-        return n.contains('en-gb') && n.contains('network');
-      }).toList().isNotEmpty
+      pick ??=
+          voices
+              .where((v) {
+                final n = (v['name'] as String? ?? '').toLowerCase();
+                return n.contains('en-gb') && n.contains('network');
+              })
+              .toList()
+              .isNotEmpty
           ? voices.firstWhere((v) {
               final n = (v['name'] as String? ?? '').toLowerCase();
               return n.contains('en-gb') && n.contains('network');
             })
           : null;
 
-      pick ??= voices.where((v) {
-        final n = (v['name'] as String? ?? '').toLowerCase();
-        return n.contains('en-gb');
-      }).toList().isNotEmpty
+      pick ??=
+          voices
+              .where((v) {
+                final n = (v['name'] as String? ?? '').toLowerCase();
+                return n.contains('en-gb');
+              })
+              .toList()
+              .isNotEmpty
           ? voices.firstWhere((v) {
               final n = (v['name'] as String? ?? '').toLowerCase();
               return n.contains('en-gb');
@@ -165,30 +186,43 @@ class VoiceService {
       return;
     }
 
+    final band = Mode0PersonalityService.instance.moodBand;
+
     // ── Try Google TTS (Achernar) via backend ─────────────────────────────
     try {
       final response = await ApiService.instance.post<Map<String, dynamic>>(
         '/tts/speak',
-        data: {'text': clean},
+        data: {'text': clean, 'mood_band': band},
       );
       final data = response.data;
       if (data != null && data['use_local'] == false) {
         final b64 = data['audio_base64'] as String? ?? '';
         final fmt = data['audio_format'] as String? ?? 'wav';
         if (b64.isNotEmpty) {
-          await _playCloudAudio(base64Decode(b64), format: fmt, fallbackText: clean);
+          await _playCloudAudio(
+            base64Decode(b64),
+            format: fmt,
+            fallbackText: clean,
+          );
           onComplete?.call();
           return;
         }
       }
     } catch (e) {
-      debugPrint('🔊 [VoiceService] Google TTS unavailable ($e) — using local TTS');
+      debugPrint(
+        '🔊 [VoiceService] Google TTS unavailable ($e) — using local TTS',
+      );
     }
 
     // ── Fallback: flutter_tts ─────────────────────────────────────────────
     // awaitSpeakCompletion(true) is set in initTts(), so await speak() blocks
     // until the TTS engine finishes — making onComplete reliably fire here.
     if (!_ttsReady) await initTts();
+    final voice = _ttsBandVoice[band] ?? _ttsBandVoice['neutral']!;
+    await _tts.setPitch(voice['pitch']!);
+    await _tts.setSpeechRate(
+      voice['rate']!,
+    ); // TODO: tune per-platform (iOS vs Android scale setSpeechRate differently)
     await _tts.speak(clean);
     onComplete?.call();
   }
@@ -197,7 +231,11 @@ class VoiceService {
   /// [format] is "wav" (Google) or "mp3" (ElevenLabs).
   /// Awaits until playback completes (or 60s timeout).
   /// Falls back to flutter_tts using [fallbackText] if playback fails.
-  Future<void> _playCloudAudio(List<int> audio, {String format = 'wav', String fallbackText = ''}) async {
+  Future<void> _playCloudAudio(
+    List<int> audio, {
+    String format = 'wav',
+    String fallbackText = '',
+  }) async {
     try {
       final dir = await getTemporaryDirectory();
       final file = File(
@@ -219,7 +257,9 @@ class VoiceService {
         onTimeout: () {},
       );
     } catch (e) {
-      debugPrint('🔊 [VoiceService] Audio playback error ($e) — using local TTS');
+      debugPrint(
+        '🔊 [VoiceService] Audio playback error ($e) — using local TTS',
+      );
       if (fallbackText.isNotEmpty) {
         if (!_ttsReady) await initTts();
         await _tts.speak(fallbackText);
@@ -235,7 +275,7 @@ class VoiceService {
   // ── STT: record (WASAPI/AAUDIO) + OpenAI Whisper via backend ─────────────
   //
   // Flow: record audio → detect speech+silence via amplitude → send WAV to
-  // /transcribe/audio → Whisper returns text → fire onResult → restart.
+  // /transcribe/audio → AssemblyAI returns text → fire onResult → restart.
   // onComplete only fires when stopListening() is called explicitly (not on
   // silence), so callers don't need to manage restart cycles.
 
@@ -247,7 +287,9 @@ class VoiceService {
     Duration pauseFor = const Duration(seconds: 30), // kept for API compat
   }) async {
     if (_isListening) {
-      debugPrint('🎙️ [VoiceService] Already listening — ignoring duplicate call');
+      debugPrint(
+        '🎙️ [VoiceService] Already listening — ignoring duplicate call',
+      );
       return true;
     }
 
@@ -258,8 +300,10 @@ class VoiceService {
       debugPrint('🎙️ [VoiceService] Permission check error: $e');
     }
     if (!hasPermission) {
-      debugPrint('🎙️ [VoiceService] ⚠️ Microphone permission denied. '
-          'Check Windows Settings → Privacy & Security → Microphone.');
+      debugPrint(
+        '🎙️ [VoiceService] ⚠️ Microphone permission denied. '
+        'Check Windows Settings → Privacy & Security → Microphone.',
+      );
       return false;
     }
 
@@ -282,7 +326,8 @@ class VoiceService {
           .onAmplitudeChanged(const Duration(milliseconds: 100))
           .listen(
             _handleAmplitude,
-            onError: (e) => debugPrint('🎙️ [VoiceService] Amplitude error: $e'),
+            onError: (e) =>
+                debugPrint('🎙️ [VoiceService] Amplitude error: $e'),
           );
     }
 
@@ -305,7 +350,8 @@ class VoiceService {
   Future<bool> _startRecording() async {
     try {
       final dir = await getTemporaryDirectory();
-      final path = '${dir.path}/dur_${DateTime.now().millisecondsSinceEpoch}.wav';
+      final path =
+          '${dir.path}/dur_${DateTime.now().millisecondsSinceEpoch}.wav';
 
       await _recorder.start(
         const RecordConfig(
@@ -322,7 +368,9 @@ class VoiceService {
         const Duration(milliseconds: _maxRecordingMs),
         () {
           if (_isListening && !_isTranscribing) {
-            debugPrint('🎙️ [VoiceService] Max ${_maxRecordingMs}ms reached — forcing transcription');
+            debugPrint(
+              '🎙️ [VoiceService] Max ${_maxRecordingMs}ms reached — forcing transcription',
+            );
             _triggerTranscription();
           }
         },
@@ -348,13 +396,17 @@ class VoiceService {
       if (!_hasSpeech) {
         _hasSpeech = true;
         _speechStart = DateTime.now();
-        debugPrint('🎙️ [VoiceService] Speech start (${level.toStringAsFixed(1)} dBFS)');
+        debugPrint(
+          '🎙️ [VoiceService] Speech start (${level.toStringAsFixed(1)} dBFS)',
+        );
         // If silence is never detected (noisy room), force transcription after
         // _maxSpeechMs so we don't record indefinitely.
         _maxSpeechTimer?.cancel();
         _maxSpeechTimer = Timer(const Duration(milliseconds: _maxSpeechMs), () {
           if (_isListening && !_isTranscribing && _silenceTimer == null) {
-            debugPrint('🎙️ [VoiceService] Max speech ${_maxSpeechMs}ms — forcing transcription');
+            debugPrint(
+              '🎙️ [VoiceService] Max speech ${_maxSpeechMs}ms — forcing transcription',
+            );
             _triggerTranscription();
           }
         });
@@ -362,8 +414,13 @@ class VoiceService {
     } else if (_hasSpeech && _silenceTimer == null) {
       final duration = DateTime.now().difference(_speechStart!).inMilliseconds;
       if (duration >= _minSpeechMs) {
-        debugPrint('🎙️ [VoiceService] Silence after ${duration}ms speech — will transcribe in ${_silenceMs}ms');
-        _silenceTimer = Timer(Duration(milliseconds: _silenceMs), _triggerTranscription);
+        debugPrint(
+          '🎙️ [VoiceService] Silence after ${duration}ms speech — will transcribe in ${_silenceMs}ms',
+        );
+        _silenceTimer = Timer(
+          Duration(milliseconds: _silenceMs),
+          _triggerTranscription,
+        );
       } else {
         // Too short — probably a click or background noise, reset
         _hasSpeech = false;
@@ -383,7 +440,9 @@ class VoiceService {
     _hasSpeech = false;
     _isTranscribing = true;
 
-    debugPrint('🎙️ [VoiceService] Utterance end — stopping recording for Whisper');
+    debugPrint(
+      '🎙️ [VoiceService] Utterance end — stopping recording for Whisper',
+    );
 
     _onSoundLevel?.call(0.0); // drop bars to zero during transcription
 
@@ -410,7 +469,9 @@ class VoiceService {
       if (await file.exists()) {
         final bytes = await file.readAsBytes();
         transcript = await _callWhisper(bytes);
-        try { await file.delete(); } catch (_) {}
+        try {
+          await file.delete();
+        } catch (_) {}
       }
     } catch (e) {
       debugPrint('🎙️ [VoiceService] ❌ Transcription error: $e');
@@ -418,20 +479,31 @@ class VoiceService {
 
     _isTranscribing = false;
 
-    if (!_isListening) return; // stopListening() was called during transcription
+    if (!_isListening)
+      return; // stopListening() was called during transcription
 
     if (_isMeaningfulTranscript(transcript)) {
       debugPrint('🎙️ [VoiceService] Transcript: "$transcript"');
       final financeCmd = _checkFinanceCommand(transcript);
       if (financeCmd != null) {
-        debugPrint('🎙️ [VoiceService] Finance panel command → ${financeCmd ? "open" : "close"} (consumed)');
+        debugPrint(
+          '🎙️ [VoiceService] Finance panel command → ${financeCmd ? "open" : "close"} (consumed)',
+        );
         _financePanelCtrl.add(financeCmd);
+        // Finance commands are handled internally — ArchWidget is not notified,
+        // so VoiceService owns the restart.
+        _restartRecording();
       } else {
         _onResult?.call(transcript, true);
+        // ArchWidget's onResult triggers _handleUtterance → stopListening()
+        // → onComplete → _startListening(). Starting the recorder here would
+        // race with that stopListening() call and cause a rapid WASAPI
+        // start/stop cycle that crashes the native audio layer on Windows.
       }
+    } else {
+      // No meaningful transcript (silence, noise) — keep the session alive.
+      _restartRecording();
     }
-
-    _restartRecording();
   }
 
   Future<void> _restartRecording() async {
@@ -446,7 +518,9 @@ class VoiceService {
     try {
       final ok = await _startRecording();
       if (ok) {
-        debugPrint('🎙️ [VoiceService] Recording restarted for continuous listen');
+        debugPrint(
+          '🎙️ [VoiceService] Recording restarted for continuous listen',
+        );
       } else {
         _isListening = false;
         final cb = _onComplete;
@@ -465,7 +539,9 @@ class VoiceService {
   }
 
   Future<String> _callWhisper(List<int> bytes) async {
-    debugPrint('🎙️ [VoiceService] Sending ${bytes.length} bytes to Whisper endpoint');
+    debugPrint(
+      '🎙️ [VoiceService] Sending ${bytes.length} bytes to Whisper endpoint',
+    );
     final formData = FormData.fromMap({
       'audio': MultipartFile.fromBytes(bytes, filename: 'utterance.wav'),
     });
@@ -477,7 +553,9 @@ class VoiceService {
       return (response.data?['text'] as String?) ?? '';
     } on DioException catch (e) {
       final body = e.response?.data;
-      debugPrint('🎙️ [VoiceService] ❌ Whisper HTTP ${e.response?.statusCode}: $body');
+      debugPrint(
+        '🎙️ [VoiceService] ❌ Whisper HTTP ${e.response?.statusCode}: $body',
+      );
       rethrow;
     }
   }
@@ -522,15 +600,33 @@ class VoiceService {
 
     // Known single-word commands that are always valid despite being short.
     const validShort = {
-      'pause', 'stop', 'next', 'previous', 'mute', 'unmute',
-      'resume', 'play', 'skip', 'louder', 'quieter',
+      'pause',
+      'stop',
+      'next',
+      'previous',
+      'mute',
+      'unmute',
+      'resume',
+      'play',
+      'skip',
+      'louder',
+      'quieter',
     };
     final bare = stripped.replaceAll(RegExp(r'[.,!?]'), '');
     if (validShort.contains(bare)) return true;
 
     // Strip filler words; one real content word is a legitimate command.
     const fillers = {
-      'um', 'uh', 'hmm', 'mm', 'ah', 'oh', 'er', 'the', 'a', 'and',
+      'um',
+      'uh',
+      'hmm',
+      'mm',
+      'ah',
+      'oh',
+      'er',
+      'the',
+      'a',
+      'and',
     };
     final words = stripped
         .split(RegExp(r'\s+'))
@@ -550,15 +646,9 @@ class VoiceService {
           (m) => m.group(1)!,
         )
         .replaceAll(RegExp(r'#+\s*'), '')
-        .replaceAllMapped(
-          RegExp(r'`+([^`]*)`+'),
-          (m) => m.group(1)!,
-        )
+        .replaceAllMapped(RegExp(r'`+([^`]*)`+'), (m) => m.group(1)!)
         .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
-        .replaceAllMapped(
-          RegExp(r'\[([^\]]+)\]\([^\)]+\)'),
-          (m) => m.group(1)!,
-        )
+        .replaceAllMapped(RegExp(r'\[([^\]]+)\]\([^\)]+\)'), (m) => m.group(1)!)
         .replaceAll(RegExp(r'^---+$', multiLine: true), '')
         .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();

@@ -494,41 +494,55 @@ async def call_llm(
 
     async def _try_claude() -> str:
         import anthropic
+        from services.api_credit_tracker import mark_success, mark_no_credits, _is_credit_error
         client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
         t0 = time.perf_counter()
         print("  🟣 [Claude] Starting…")
-        response = await asyncio.wait_for(
-            client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=1500,
-                system=system_prompt,
-                messages=messages,
-            ),
-            timeout=30.0,
-        )
-        elapsed = time.perf_counter() - t0
-        text = response.content[0].text
-        print(f"  ✅ [Claude] {elapsed:.2f}s  in={response.usage.input_tokens} out={response.usage.output_tokens}")
-        return text
+        try:
+            response = await asyncio.wait_for(
+                client.messages.create(
+                    model="claude-sonnet-4-6",
+                    max_tokens=1500,
+                    system=system_prompt,
+                    messages=messages,
+                ),
+                timeout=30.0,
+            )
+            elapsed = time.perf_counter() - t0
+            text = response.content[0].text
+            print(f"  ✅ [Claude] {elapsed:.2f}s  in={response.usage.input_tokens} out={response.usage.output_tokens}")
+            mark_success("claude")
+            return text
+        except Exception as e:
+            if _is_credit_error("claude", e):
+                mark_no_credits("claude")
+            raise
 
     async def _try_openai() -> str:
         from openai import AsyncOpenAI
+        from services.api_credit_tracker import mark_success, mark_no_credits, _is_credit_error
         client = AsyncOpenAI(api_key=settings.openai_api_key)
         t0 = time.perf_counter()
         print("  🟢 [OpenAI] Starting…")
-        response = await asyncio.wait_for(
-            client.chat.completions.create(
-                model="gpt-4o",
-                messages=[{"role": "system", "content": system_prompt}, *messages],
-                temperature=0.4,
-                max_tokens=1500,
-            ),
-            timeout=30.0,
-        )
-        elapsed = time.perf_counter() - t0
-        text = response.choices[0].message.content or ""
-        print(f"  ✅ [OpenAI] {elapsed:.2f}s")
-        return text
+        try:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=[{"role": "system", "content": system_prompt}, *messages],
+                    temperature=0.4,
+                    max_tokens=1500,
+                ),
+                timeout=30.0,
+            )
+            elapsed = time.perf_counter() - t0
+            text = response.choices[0].message.content or ""
+            print(f"  ✅ [OpenAI] {elapsed:.2f}s")
+            mark_success("openai")
+            return text
+        except Exception as e:
+            if _is_credit_error("openai", e):
+                mark_no_credits("openai")
+            raise
 
     async def _try_ollama() -> str:
         from services.ollama_service import call_ollama_chat

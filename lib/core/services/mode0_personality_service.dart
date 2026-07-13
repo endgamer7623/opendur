@@ -38,12 +38,12 @@ const _dailyCap = 5;
 const _minSpacing = Duration(minutes: 25);
 
 /// How often the background timer wakes up to check whether to speak.
-const _checkInterval = Duration(seconds: 5);
+const _checkInterval = Duration(minutes: 5);
 
 /// Probability of speaking on any given [_checkInterval] tick.
 /// At 0.08 + 25-min spacing + cap 5: ~1–2 fires per 2-hour session.
 /// Do NOT raise this without also raising [_minSpacing].
-const _speakProb = 1.0;
+const _speakProb = 0.08;
 
 /// How long after speaking to listen for a user reply before marking ignored.
 const _replyWindow = Duration(seconds: 45);
@@ -376,6 +376,28 @@ class Mode0PersonalityService {
 
   void _adjustMood(double delta) {
     mood.value = (mood.value + delta).clamp(-100.0, 100.0);
+    final band = _moodBand();
+    const bandEmoji = {
+      'happy': '😄',
+      'funny': '😏',
+      'neutral': '😐',
+      'annoyed': '😒',
+      'lazy': '😴',
+    };
+    final emoji = bandEmoji[band]!;
+    final arrow = delta >= 0 ? '▲' : '▼';
+    final val = mood.value;
+    debugPrint(
+      '$emoji [Mood] $band  ${val >= 0 ? '+' : ''}${val.toStringAsFixed(1)}'
+      '  $arrow${delta.abs().toStringAsFixed(1)}'
+      '  ${_moodBar(val)}',
+    );
+  }
+
+  String _moodBar(double value) {
+    const width = 10;
+    final filled = ((value + 100) / 200 * width).round().clamp(0, width);
+    return '[${('█' * filled).padRight(width, '░')}]';
   }
 
   /// Moves mood toward [_moodRestingPoint] based on elapsed time since

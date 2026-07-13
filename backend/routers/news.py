@@ -44,6 +44,8 @@ _INTEREST_FEEDS = [
     ("Aviation", "https://simpleflying.com/feed/"),
     ("Gaming",   "https://feeds.ign.com/ign/all"),
     ("Robotics", "https://spectrum.ieee.org/feeds/feed.rss"),
+    ("NBA",      "https://www.espn.com/espn/rss/nba/news"),
+    ("F1",       "https://www.motorsport.com/rss/f1/news/"),
 ]
 
 _GN_BASE = "https://news.google.com/rss/search?hl=en&gl=UG&ceid=UG:en&q="

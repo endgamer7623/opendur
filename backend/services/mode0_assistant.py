@@ -22,6 +22,8 @@ from services.computer_service import (
     open_url, download_file,
     list_files, read_file, create_file, delete_path, move_path, copy_path,
     schedule_reminder, list_reminders, cancel_reminder,
+    set_clock_timer, set_clock_alarm,
+    start_clock_stopwatch, stop_clock_stopwatch, lap_clock_stopwatch,
     play_on_spotify, open_movie, vision_click,
 )
 from services.spotify_api_service import play_spotify_api
@@ -252,6 +254,41 @@ COMPUTER_TOOLS = [
         "description": "Cancel a pending reminder by its ID.",
         "input_schema": {"type": "object", "properties": {"reminder_id": {"type": "string"}}, "required": ["reminder_id"]},
     },
+    # ── Windows Clock ──
+    {
+        "name": "set_clock_timer",
+        "description": "Start a countdown timer using the Windows Clock app. Opens the Clock timer page and fires a notification when done.",
+        "input_schema": {"type": "object", "properties": {
+            "minutes": {"type": "integer", "description": "Minutes component (default 0)"},
+            "seconds": {"type": "integer", "description": "Seconds component (default 0)"},
+            "label":   {"type": "string",  "description": "Timer label shown in the notification (default 'Timer')"},
+        }, "required": []},
+    },
+    {
+        "name": "set_clock_alarm",
+        "description": "Set a one-time alarm using Windows Task Scheduler. Fires a toast notification at the given time and opens the Clock alarm view.",
+        "input_schema": {"type": "object", "properties": {
+            "hour":   {"type": "integer", "description": "Hour (1–12 or 0–23)"},
+            "minute": {"type": "integer", "description": "Minute (0–59, default 0)"},
+            "am_pm":  {"type": "string",  "description": "'AM' or 'PM' — omit if using 24-hour format"},
+            "label":  {"type": "string",  "description": "Alarm label"},
+        }, "required": ["hour"]},
+    },
+    {
+        "name": "start_clock_stopwatch",
+        "description": "Open the Windows Clock stopwatch and start it.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "stop_clock_stopwatch",
+        "description": "Pause or stop the Windows Clock stopwatch.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "lap_clock_stopwatch",
+        "description": "Record a lap on the Windows Clock stopwatch.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
     # ── Vision click ──
     {
         "name": "vision_click",
@@ -445,6 +482,12 @@ def _dispatch_tool(tool_name: str, tool_input: dict) -> Any:
         case "schedule_reminder":  return schedule_reminder(i.get("text", ""), float(i.get("delay_minutes", 5)))
         case "list_reminders":     return list_reminders()
         case "cancel_reminder":    return cancel_reminder(i.get("reminder_id", ""))
+        # Clock
+        case "set_clock_timer":        return set_clock_timer(int(i.get("minutes", 0)), int(i.get("seconds", 0)), i.get("label", "Timer"))
+        case "set_clock_alarm":        return set_clock_alarm(int(i["hour"]), int(i.get("minute", 0)), i.get("label", "Alarm"), i.get("am_pm", ""))
+        case "start_clock_stopwatch":  return start_clock_stopwatch()
+        case "stop_clock_stopwatch":   return stop_clock_stopwatch()
+        case "lap_clock_stopwatch":    return lap_clock_stopwatch()
         # Vision
         case "vision_click":       return vision_click(i.get("description", ""))
         # Music & media
@@ -628,9 +671,16 @@ async def call_mode0_llm(
                     except (asyncio.CancelledError, Exception):
                         pass
                 print(f"  ✅ [Mode0AI] Winner: {provider} — {len(reply)} chars, {len(actions)} tool(s)")
+                if provider == "claude":
+                    from services.api_credit_tracker import mark_success
+                    mark_success("claude")
                 return reply, actions
             except Exception as e:
                 print(f"  ❌ [Mode0AI] {provider} failed: {e}")
+                if provider == "claude":
+                    from services.api_credit_tracker import mark_no_credits, _is_credit_error
+                    if _is_credit_error("claude", e):
+                        mark_no_credits("claude")
 
     # Last resort: plain text
     from services.dur_assistant import call_llm

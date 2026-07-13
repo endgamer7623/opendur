@@ -37,7 +37,14 @@ mixin _$BillModel {
   @TimestampConverter()
   DateTime get createdAt => throw _privateConstructorUsedError;
   @TimestampConverter()
-  DateTime get updatedAt => throw _privateConstructorUsedError;
+  DateTime get updatedAt => throw _privateConstructorUsedError; // Verification layer
+  @_VerificationStateConverter()
+  VerificationState get verificationState => throw _privateConstructorUsedError;
+  String? get verifiedEvidenceId => throw _privateConstructorUsedError;
+  @TimestampConverter()
+  DateTime? get verifiedAt => throw _privateConstructorUsedError;
+  List<String> get expectedCounterparties => throw _privateConstructorUsedError;
+  String? get paymentMethodHint => throw _privateConstructorUsedError;
 
   /// Serializes this BillModel to a JSON map.
   Map<String, dynamic> toJson() => throw _privateConstructorUsedError;
@@ -69,6 +76,11 @@ abstract class $BillModelCopyWith<$Res> {
     String notes,
     @TimestampConverter() DateTime createdAt,
     @TimestampConverter() DateTime updatedAt,
+    @_VerificationStateConverter() VerificationState verificationState,
+    String? verifiedEvidenceId,
+    @TimestampConverter() DateTime? verifiedAt,
+    List<String> expectedCounterparties,
+    String? paymentMethodHint,
   });
 }
 
@@ -101,6 +113,11 @@ class _$BillModelCopyWithImpl<$Res, $Val extends BillModel>
     Object? notes = null,
     Object? createdAt = null,
     Object? updatedAt = null,
+    Object? verificationState = null,
+    Object? verifiedEvidenceId = freezed,
+    Object? verifiedAt = freezed,
+    Object? expectedCounterparties = null,
+    Object? paymentMethodHint = freezed,
   }) {
     return _then(
       _value.copyWith(
@@ -160,6 +177,26 @@ class _$BillModelCopyWithImpl<$Res, $Val extends BillModel>
                 ? _value.updatedAt
                 : updatedAt // ignore: cast_nullable_to_non_nullable
                       as DateTime,
+            verificationState: null == verificationState
+                ? _value.verificationState
+                : verificationState // ignore: cast_nullable_to_non_nullable
+                      as VerificationState,
+            verifiedEvidenceId: freezed == verifiedEvidenceId
+                ? _value.verifiedEvidenceId
+                : verifiedEvidenceId // ignore: cast_nullable_to_non_nullable
+                      as String?,
+            verifiedAt: freezed == verifiedAt
+                ? _value.verifiedAt
+                : verifiedAt // ignore: cast_nullable_to_non_nullable
+                      as DateTime?,
+            expectedCounterparties: null == expectedCounterparties
+                ? _value.expectedCounterparties
+                : expectedCounterparties // ignore: cast_nullable_to_non_nullable
+                      as List<String>,
+            paymentMethodHint: freezed == paymentMethodHint
+                ? _value.paymentMethodHint
+                : paymentMethodHint // ignore: cast_nullable_to_non_nullable
+                      as String?,
           )
           as $Val,
     );
@@ -190,6 +227,11 @@ abstract class _$$BillModelImplCopyWith<$Res>
     String notes,
     @TimestampConverter() DateTime createdAt,
     @TimestampConverter() DateTime updatedAt,
+    @_VerificationStateConverter() VerificationState verificationState,
+    String? verifiedEvidenceId,
+    @TimestampConverter() DateTime? verifiedAt,
+    List<String> expectedCounterparties,
+    String? paymentMethodHint,
   });
 }
 
@@ -221,6 +263,11 @@ class __$$BillModelImplCopyWithImpl<$Res>
     Object? notes = null,
     Object? createdAt = null,
     Object? updatedAt = null,
+    Object? verificationState = null,
+    Object? verifiedEvidenceId = freezed,
+    Object? verifiedAt = freezed,
+    Object? expectedCounterparties = null,
+    Object? paymentMethodHint = freezed,
   }) {
     return _then(
       _$BillModelImpl(
@@ -280,6 +327,26 @@ class __$$BillModelImplCopyWithImpl<$Res>
             ? _value.updatedAt
             : updatedAt // ignore: cast_nullable_to_non_nullable
                   as DateTime,
+        verificationState: null == verificationState
+            ? _value.verificationState
+            : verificationState // ignore: cast_nullable_to_non_nullable
+                  as VerificationState,
+        verifiedEvidenceId: freezed == verifiedEvidenceId
+            ? _value.verifiedEvidenceId
+            : verifiedEvidenceId // ignore: cast_nullable_to_non_nullable
+                  as String?,
+        verifiedAt: freezed == verifiedAt
+            ? _value.verifiedAt
+            : verifiedAt // ignore: cast_nullable_to_non_nullable
+                  as DateTime?,
+        expectedCounterparties: null == expectedCounterparties
+            ? _value._expectedCounterparties
+            : expectedCounterparties // ignore: cast_nullable_to_non_nullable
+                  as List<String>,
+        paymentMethodHint: freezed == paymentMethodHint
+            ? _value.paymentMethodHint
+            : paymentMethodHint // ignore: cast_nullable_to_non_nullable
+                  as String?,
       ),
     );
   }
@@ -303,7 +370,14 @@ class _$BillModelImpl extends _BillModel {
     this.notes = '',
     @TimestampConverter() required this.createdAt,
     @TimestampConverter() required this.updatedAt,
-  }) : super._();
+    @_VerificationStateConverter()
+    this.verificationState = VerificationState.attested,
+    this.verifiedEvidenceId,
+    @TimestampConverter() this.verifiedAt,
+    final List<String> expectedCounterparties = const [],
+    this.paymentMethodHint,
+  }) : _expectedCounterparties = expectedCounterparties,
+       super._();
 
   factory _$BillModelImpl.fromJson(Map<String, dynamic> json) =>
       _$$BillModelImplFromJson(json);
@@ -347,10 +421,32 @@ class _$BillModelImpl extends _BillModel {
   @override
   @TimestampConverter()
   final DateTime updatedAt;
+  // Verification layer
+  @override
+  @JsonKey()
+  @_VerificationStateConverter()
+  final VerificationState verificationState;
+  @override
+  final String? verifiedEvidenceId;
+  @override
+  @TimestampConverter()
+  final DateTime? verifiedAt;
+  final List<String> _expectedCounterparties;
+  @override
+  @JsonKey()
+  List<String> get expectedCounterparties {
+    if (_expectedCounterparties is EqualUnmodifiableListView)
+      return _expectedCounterparties;
+    // ignore: implicit_dynamic_type
+    return EqualUnmodifiableListView(_expectedCounterparties);
+  }
+
+  @override
+  final String? paymentMethodHint;
 
   @override
   String toString() {
-    return 'BillModel(id: $id, name: $name, amount: $amount, currency: $currency, frequency: $frequency, nextDueDate: $nextDueDate, category: $category, isPaid: $isPaid, autoPay: $autoPay, allocatedAmount: $allocatedAmount, reminderDaysBefore: $reminderDaysBefore, notes: $notes, createdAt: $createdAt, updatedAt: $updatedAt)';
+    return 'BillModel(id: $id, name: $name, amount: $amount, currency: $currency, frequency: $frequency, nextDueDate: $nextDueDate, category: $category, isPaid: $isPaid, autoPay: $autoPay, allocatedAmount: $allocatedAmount, reminderDaysBefore: $reminderDaysBefore, notes: $notes, createdAt: $createdAt, updatedAt: $updatedAt, verificationState: $verificationState, verifiedEvidenceId: $verifiedEvidenceId, verifiedAt: $verifiedAt, expectedCounterparties: $expectedCounterparties, paymentMethodHint: $paymentMethodHint)';
   }
 
   @override
@@ -379,12 +475,24 @@ class _$BillModelImpl extends _BillModel {
             (identical(other.createdAt, createdAt) ||
                 other.createdAt == createdAt) &&
             (identical(other.updatedAt, updatedAt) ||
-                other.updatedAt == updatedAt));
+                other.updatedAt == updatedAt) &&
+            (identical(other.verificationState, verificationState) ||
+                other.verificationState == verificationState) &&
+            (identical(other.verifiedEvidenceId, verifiedEvidenceId) ||
+                other.verifiedEvidenceId == verifiedEvidenceId) &&
+            (identical(other.verifiedAt, verifiedAt) ||
+                other.verifiedAt == verifiedAt) &&
+            const DeepCollectionEquality().equals(
+              other._expectedCounterparties,
+              _expectedCounterparties,
+            ) &&
+            (identical(other.paymentMethodHint, paymentMethodHint) ||
+                other.paymentMethodHint == paymentMethodHint));
   }
 
   @JsonKey(includeFromJson: false, includeToJson: false)
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     runtimeType,
     id,
     name,
@@ -400,7 +508,12 @@ class _$BillModelImpl extends _BillModel {
     notes,
     createdAt,
     updatedAt,
-  );
+    verificationState,
+    verifiedEvidenceId,
+    verifiedAt,
+    const DeepCollectionEquality().hash(_expectedCounterparties),
+    paymentMethodHint,
+  ]);
 
   /// Create a copy of BillModel
   /// with the given fields replaced by the non-null parameter values.
@@ -432,6 +545,11 @@ abstract class _BillModel extends BillModel {
     final String notes,
     @TimestampConverter() required final DateTime createdAt,
     @TimestampConverter() required final DateTime updatedAt,
+    @_VerificationStateConverter() final VerificationState verificationState,
+    final String? verifiedEvidenceId,
+    @TimestampConverter() final DateTime? verifiedAt,
+    final List<String> expectedCounterparties,
+    final String? paymentMethodHint,
   }) = _$BillModelImpl;
   const _BillModel._() : super._();
 
@@ -468,7 +586,19 @@ abstract class _BillModel extends BillModel {
   DateTime get createdAt;
   @override
   @TimestampConverter()
-  DateTime get updatedAt;
+  DateTime get updatedAt; // Verification layer
+  @override
+  @_VerificationStateConverter()
+  VerificationState get verificationState;
+  @override
+  String? get verifiedEvidenceId;
+  @override
+  @TimestampConverter()
+  DateTime? get verifiedAt;
+  @override
+  List<String> get expectedCounterparties;
+  @override
+  String? get paymentMethodHint;
 
   /// Create a copy of BillModel
   /// with the given fields replaced by the non-null parameter values.

@@ -70,9 +70,9 @@ This regenerates `lib/firebase_options.dart` with your project's API keys.
 
 1. Firebase Console → Project Settings → **Service Accounts**
 2. Click **Generate new private key** → download the JSON file
-3. Save as `backend/firebase-service-account.json`
+3. Save as `backend/serviceAccountKey.json` (the path `core/config.py` defaults to — override with `FIREBASE_SERVICE_ACCOUNT_KEY` in `.env` if you name it differently)
 
-> **Never commit this file.** It grants admin access to your entire Firebase project. It is already in `.gitignore`.
+> **Never commit this file.** It grants admin access to your entire Firebase project — make sure it's listed in `backend/.gitignore` before your first commit.
 
 ---
 
@@ -93,25 +93,45 @@ source .venv/bin/activate
 # Install all dependencies
 pip install -r requirements.txt
 
-# Create your local environment file
-cp .env.example .env
+# Browser automation (Playwright) for computer-control tools
+playwright install chromium
+
+# Create your local environment file (no .env.example is committed — create it fresh)
+touch .env   # or: New-Item .env  on PowerShell
 ```
 
 ### Edit `.env`
 
 ```env
 # Required
-FIREBASE_SERVICE_ACCOUNT_PATH=./firebase-service-account.json
+FIREBASE_SERVICE_ACCOUNT_KEY=./serviceAccountKey.json
 ANTHROPIC_API_KEY=sk-ant-api03-...
 OPENAI_API_KEY=sk-...
 ALLOWED_ORIGINS=http://localhost:3000,http://10.0.2.2:8000,http://localhost:8000
 
-# Optional
+# Optional — voice input/output
+ASSEMBLYAI_API_KEY=...       # STT — without this, voice input is silently disabled
+ELEVENLABS_API_KEY=sk_...    # TTS — without this, the app falls back to local flutter_tts
+
+# Optional — Tier-2 opinion layer
+MISTRAL_API_KEY=...
+ENABLE_OPINION_LAYER=true
+
+# Optional — Gmail receipt sync for Evidence & Reconciliation
+GMAIL_CLIENT_ID=...
+GMAIL_CLIENT_SECRET=...
+
+# Optional — Spotify Web API playback
+SPOTIFY_CLIENT_ID=...
+SPOTIFY_CLIENT_SECRET=...
+
 ENVIRONMENT=development
 SECRET_KEY=your-secret-key-here
 ```
 
-At least one of `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` must be set for the AI assistant and allocation features to work. Claude is the primary LLM; OpenAI is the fallback.
+At least one of `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` must be set for the AI assistant, allocation, and trading-intelligence features to work — Claude is the primary LLM, OpenAI is the fallback. Every other key is optional and its feature degrades gracefully (silently disabled, not a crash) when absent — see [BACKEND.md § Environment Variables](BACKEND.md#environment-variables) for exactly what each one gates.
+
+> **AssemblyAI is the app's only speech-to-text engine** — there is no bundled local/offline fallback. Without `ASSEMBLYAI_API_KEY`, `POST /transcribe/audio` returns an empty transcript rather than erroring, and the voice pill simply won't produce results.
 
 ### Start the backend
 

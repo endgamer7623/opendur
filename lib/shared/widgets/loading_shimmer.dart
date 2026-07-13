@@ -84,10 +84,25 @@ class ShimmerList extends StatelessWidget {
   final int count;
   const ShimmerList({super.key, this.count = 5});
 
+  // Height of one ListTileShimmer: 44px row + 10px × 2 vertical padding.
+  static const _tileHeight = 64.0;
+
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: List.generate(count, (_) => const ListTileShimmer()),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // When placed in a bounded box (e.g. an Expanded section), only render
+        // as many tiles as fit so the Column never overflows. In an unbounded
+        // box (e.g. a SliverToBoxAdapter) render the full [count].
+        var tiles = count;
+        if (constraints.hasBoundedHeight) {
+          tiles = (constraints.maxHeight ~/ _tileHeight).clamp(0, count);
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(tiles, (_) => const ListTileShimmer()),
+        );
+      },
     );
   }
 }

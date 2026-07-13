@@ -69,9 +69,119 @@ final _quoteProvider = FutureProvider<_Quote>((ref) async {
   return fallback[day % fallback.length];
 });
 
+// ── F1 standings data + provider ──────────────────────────────────────────────
+
+class _F1Entry {
+  final int pos;
+  final String code;
+  final String lastName;
+  final String team;
+  final String points;
+  const _F1Entry(this.pos, this.code, this.lastName, this.team, this.points);
+}
+
+final _f1StandingsProvider = FutureProvider<List<_F1Entry>>((ref) async {
+  try {
+    final res = await ApiService.instance
+        .get<Map<String, dynamic>>('/sports/f1/standings?limit=6');
+    final raw = (res.data?['entries'] as List? ?? [])
+        .cast<Map<String, dynamic>>();
+    return raw.map((e) => _F1Entry(
+          (e['pos'] as num?)?.toInt() ?? 0,
+          e['code'] as String? ?? '---',
+          e['last_name'] as String? ?? '?',
+          e['team'] as String? ?? '?',
+          e['points'] as String? ?? '0',
+        )).toList();
+  } catch (e) {
+    debugPrint('🏎 [F1] Standings failed: $e');
+    return [];
+  }
+});
+
+// ── NBA data + provider (auto-detects playoffs vs regular season) ─────────────
+
+class _NbaEntry {
+  final int pos;
+  final String abbr;
+  final String shortName;
+  final int wins;
+  final int losses;
+  const _NbaEntry(this.pos, this.abbr, this.shortName, this.wins, this.losses);
+}
+
+class _PlayoffSeries {
+  final String round; // "1"–"4"
+  final String conf;  // "East", "West", "NBA Finals", etc.
+  final String highAbbr;
+  final String lowAbbr;
+  final int highWins;
+  final int lowWins;
+  final bool isComplete;
+  const _PlayoffSeries(this.round, this.conf, this.highAbbr, this.lowAbbr,
+      this.highWins, this.lowWins, this.isComplete);
+}
+
+class _NbaSlideData {
+  final bool isPlayoffs;
+  final List<_PlayoffSeries> series;
+  final List<_NbaEntry> east;
+  final List<_NbaEntry> west;
+  const _NbaSlideData.playoffs(this.series)
+      : isPlayoffs = true,
+        east = const [],
+        west = const [];
+  const _NbaSlideData.standings(this.east, this.west)
+      : isPlayoffs = false,
+        series = const [];
+}
+
+final _nbaDataProvider = FutureProvider<_NbaSlideData>((ref) async {
+  try {
+    final res = await ApiService.instance
+        .get<Map<String, dynamic>>('/sports/nba/data');
+    final data = res.data!;
+
+    if (data['mode'] == 'playoffs') {
+      final raw = (data['series'] as List? ?? []).cast<Map<String, dynamic>>();
+      final series = raw.map((e) => _PlayoffSeries(
+            e['round'] as String? ?? '0',
+            e['conf'] as String? ?? '',
+            e['high_abbr'] as String? ?? '???',
+            e['low_abbr'] as String? ?? '???',
+            (e['high_wins'] as num?)?.toInt() ?? 0,
+            (e['low_wins'] as num?)?.toInt() ?? 0,
+            e['is_complete'] as bool? ?? false,
+          )).toList();
+      return _NbaSlideData.playoffs(series);
+    }
+
+    // Standings mode
+    _NbaEntry parseEntry(Map<String, dynamic> e) => _NbaEntry(
+          (e['pos'] as num?)?.toInt() ?? 0,
+          e['abbr'] as String? ?? '???',
+          e['short_name'] as String? ?? '?',
+          (e['wins'] as num?)?.toInt() ?? 0,
+          (e['losses'] as num?)?.toInt() ?? 0,
+        );
+    final east = (data['east'] as List? ?? [])
+        .cast<Map<String, dynamic>>()
+        .map(parseEntry)
+        .toList();
+    final west = (data['west'] as List? ?? [])
+        .cast<Map<String, dynamic>>()
+        .map(parseEntry)
+        .toList();
+    return _NbaSlideData.standings(east, west);
+  } catch (e) {
+    debugPrint('🏀 [NBA] Data failed: $e');
+    return const _NbaSlideData.standings([], []);
+  }
+});
+
 // ── Slide descriptor ───────────────────────────────────────────────────────────
 
-enum _SlideKind { rates, insight, news, orb }
+enum _SlideKind { f1standings, nbastandings, rates, insight, news, orb }
 
 class _SlideDesc {
   final _SlideKind kind;
@@ -80,15 +190,18 @@ class _SlideDesc {
   const _SlideDesc(this.kind, {this.newsIndex = 0, required this.duration});
 }
 
-// ── Fixed 7-slide schedule ────────────────────────────────────────────────────
+// ── Fixed 9-slide schedule ────────────────────────────────────────────────────
 //
-//  rates(10) → insight(10) → news[slot 0..3](10 each) → orb(60)
+//  f1standings(10) → nbastandings(10) → rates(10) → insight(10) →
+//  news[slot 0..3](10 each) → orb(60)
 //  Each news slot independently tracks which pool item it's showing.
 //  A pool item is shown 3 times in its slot before advancing to the next
 //  item 4 positions ahead (keeping slots non-overlapping in the pool).
 
 const _kNewsSlots = 4;
 const _kSchedule = [
+  _SlideDesc(_SlideKind.f1standings, duration: 10),
+  _SlideDesc(_SlideKind.nbastandings, duration: 10),
   _SlideDesc(_SlideKind.rates, duration: 10),
   _SlideDesc(_SlideKind.insight, duration: 10),
   _SlideDesc(_SlideKind.news, newsIndex: 0, duration: 10),
@@ -165,6 +278,10 @@ class _SlideshowWidgetState extends ConsumerState<SlideshowWidget> {
 
     Widget content;
     switch (slide.kind) {
+      case _SlideKind.f1standings:
+        content = const _F1StandingsSlide(key: ValueKey('f1standings'));
+      case _SlideKind.nbastandings:
+        content = const _NbaSlide(key: ValueKey('nbastandings'));
       case _SlideKind.rates:
         content = _RatesSlide(
           onTap: widget.onOpenFinances,
@@ -241,7 +358,531 @@ class _Dots extends StatelessWidget {
   }
 }
 
-// ── Slide: Exchange Rates ─────────────────────────────────────────────────────
+// ── Slide: F1 Driver Standings ────────────────────────────────────────────────
+
+class _F1StandingsSlide extends ConsumerWidget {
+  const _F1StandingsSlide({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final async = ref.watch(_f1StandingsProvider);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.durSurface.withAlpha(120),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.durBorder.withAlpha(80)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Text('🏎', style: TextStyle(fontSize: 10)),
+              const SizedBox(width: 4),
+              const Text(
+                'F1 STANDINGS',
+                style: TextStyle(
+                  color: AppColors.durGold,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'Drivers',
+                style: TextStyle(
+                    color: AppColors.durTextMuted.withAlpha(150), fontSize: 9),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          async.when(
+            loading: () => const SizedBox(
+              height: 80,
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 1.5, color: AppColors.durGold),
+                ),
+              ),
+            ),
+            error: (_, _) => const SizedBox(
+              height: 80,
+              child: Center(
+                child: Text('F1 data unavailable',
+                    style:
+                        TextStyle(color: AppColors.durTextMuted, fontSize: 10)),
+              ),
+            ),
+            data: (entries) => entries.isEmpty
+                ? const SizedBox(
+                    height: 80,
+                    child: Center(
+                      child: Text('No standings yet',
+                          style: TextStyle(
+                              color: AppColors.durTextMuted, fontSize: 10)),
+                    ),
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const _F1ColHeader(),
+                      ...entries.map((e) => _F1Row(entry: e)),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _F1ColHeader extends StatelessWidget {
+  const _F1ColHeader();
+
+  static const _style = TextStyle(
+    color: AppColors.durTextMuted,
+    fontSize: 9,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0.5,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: Row(
+        children: [
+          const SizedBox(width: 16, child: Text('#', style: _style)),
+          const SizedBox(width: 28, child: Text('Code', style: _style)),
+          const Expanded(child: Text('Driver', style: _style)),
+          SizedBox(
+            width: 52,
+            child: Text('Team', style: _style, overflow: TextOverflow.ellipsis),
+          ),
+          const SizedBox(
+            width: 28,
+            child: Text('Pts', style: _style, textAlign: TextAlign.right),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _F1Row extends StatelessWidget {
+  final _F1Entry entry;
+  const _F1Row({required this.entry});
+
+  static String _abbrevTeam(String team) {
+    const map = {
+      'Red Bull': 'Red Bull',
+      'Ferrari': 'Ferrari',
+      'Mercedes': 'Mercedes',
+      'McLaren': 'McLaren',
+      'Aston Martin': 'Aston Mtn',
+      'Alpine': 'Alpine',
+      'Williams': 'Williams',
+      'RB F1 Team': 'RB',
+      'Kick Sauber': 'Sauber',
+      'Haas F1 Team': 'Haas',
+    };
+    return map[team] ?? (team.length > 10 ? '${team.substring(0, 9)}…' : team);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isTop3 = entry.pos <= 3;
+    final nameColor = isTop3 ? AppColors.durGold : AppColors.durTextPrimary;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1.0),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            child: Text(
+              '${entry.pos}',
+              style: TextStyle(
+                color: isTop3 ? AppColors.durGold : AppColors.durTextMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 28,
+            child: Text(
+              entry.code,
+              style: const TextStyle(
+                color: AppColors.durTextSecondary,
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              entry.lastName,
+              style: TextStyle(
+                color: nameColor,
+                fontSize: 11,
+                fontWeight: isTop3 ? FontWeight.w600 : FontWeight.w400,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          SizedBox(
+            width: 52,
+            child: Text(
+              _abbrevTeam(entry.team),
+              style: TextStyle(
+                  color: AppColors.durTextMuted.withAlpha(180), fontSize: 9),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          SizedBox(
+            width: 28,
+            child: Text(
+              entry.points,
+              style: const TextStyle(
+                color: AppColors.durTextPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+              textAlign: TextAlign.right,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Slide: NBA (auto: playoffs or regular standings) ─────────────────────────
+
+class _NbaSlide extends ConsumerWidget {
+  const _NbaSlide({super.key});
+
+  static const _roundLabels = {
+    '1': 'FIRST ROUND',
+    '2': 'CONF SEMIS',
+    '3': 'CONF FINALS',
+    '4': 'NBA FINALS',
+  };
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final async = ref.watch(_nbaDataProvider);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.durSurface.withAlpha(120),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.durBorder.withAlpha(80)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Header — title changes based on mode once data loads
+          Row(
+            children: [
+              const Text('🏀', style: TextStyle(fontSize: 10)),
+              const SizedBox(width: 4),
+              Text(
+                async.valueOrNull?.isPlayoffs == true
+                    ? 'NBA PLAYOFFS'
+                    : 'NBA STANDINGS',
+                style: const TextStyle(
+                  color: AppColors.durGold,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          async.when(
+            loading: () => const SizedBox(
+              height: 100,
+              child: Center(
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 1.5, color: AppColors.durGold),
+                ),
+              ),
+            ),
+            error: (_, _) => const SizedBox(
+              height: 100,
+              child: Center(
+                child: Text('NBA data unavailable',
+                    style: TextStyle(
+                        color: AppColors.durTextMuted, fontSize: 10)),
+              ),
+            ),
+            data: (nba) => nba.isPlayoffs
+                ? _buildPlayoffs(nba.series)
+                : _buildStandings(nba.east, nba.west),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlayoffs(List<_PlayoffSeries> allSeries) {
+    if (allSeries.isEmpty) {
+      return const SizedBox(
+        height: 100,
+        child: Center(
+          child: Text('No playoff data yet',
+              style: TextStyle(color: AppColors.durTextMuted, fontSize: 10)),
+        ),
+      );
+    }
+    final activeRound = allSeries
+        .where((s) => !s.isComplete)
+        .map((s) => int.tryParse(s.round) ?? 0)
+        .fold(0, math.max);
+    final roundKey = activeRound > 0 ? '$activeRound' : null;
+    final toShow = roundKey != null
+        ? allSeries.where((s) => s.round == roundKey).take(7).toList()
+        : allSeries.take(7).toList();
+    final label = _roundLabels[roundKey ?? ''] ?? 'PLAYOFFS';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: AppColors.durTextMuted.withAlpha(200),
+            fontSize: 9,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.8,
+          ),
+        ),
+        const SizedBox(height: 4),
+        ...toShow.map((s) => _PlayoffSeriesRow(s: s)),
+      ],
+    );
+  }
+
+  Widget _buildStandings(List<_NbaEntry> east, List<_NbaEntry> west) {
+    if (east.isEmpty && west.isEmpty) {
+      return const SizedBox(
+        height: 100,
+        child: Center(
+          child: Text('No standings yet',
+              style: TextStyle(color: AppColors.durTextMuted, fontSize: 10)),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _NbaConfSection(label: 'EAST', entries: east),
+        const SizedBox(height: 2),
+        _NbaConfSection(label: 'WEST', entries: west),
+      ],
+    );
+  }
+}
+
+class _PlayoffSeriesRow extends StatelessWidget {
+  final _PlayoffSeries s;
+  const _PlayoffSeriesRow({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final highLeads = s.highWins > s.lowWins;
+    final lowLeads = s.lowWins > s.highWins;
+    final dim = s.isComplete ? 160 : 255;
+    final confLabel = s.conf.toLowerCase().contains('east')
+        ? 'E'
+        : s.conf.toLowerCase().contains('west')
+            ? 'W'
+            : '';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            child: Text(
+              confLabel,
+              style: TextStyle(
+                color: AppColors.durGold.withAlpha(s.isComplete ? 120 : 200),
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 32,
+            child: Text(
+              s.highAbbr,
+              style: TextStyle(
+                color: highLeads
+                    ? AppColors.durGold
+                    : AppColors.durTextPrimary.withAlpha(dim),
+                fontSize: 11,
+                fontWeight: highLeads ? FontWeight.w700 : FontWeight.w400,
+              ),
+            ),
+          ),
+          Text(
+            '${s.highWins}',
+            style: TextStyle(
+              color: AppColors.durTextPrimary.withAlpha(dim),
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          Text('-',
+              style: TextStyle(
+                  color: AppColors.durTextMuted.withAlpha(160), fontSize: 10)),
+          Text(
+            '${s.lowWins}',
+            style: TextStyle(
+              color: AppColors.durTextPrimary.withAlpha(dim),
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              s.lowAbbr,
+              style: TextStyle(
+                color: lowLeads
+                    ? AppColors.durGold
+                    : AppColors.durTextPrimary.withAlpha(dim),
+                fontSize: 11,
+                fontWeight: lowLeads ? FontWeight.w700 : FontWeight.w400,
+              ),
+            ),
+          ),
+          if (s.isComplete)
+            Icon(Icons.check_circle_outline_rounded,
+                color: AppColors.durGold.withAlpha(140), size: 10),
+        ],
+      ),
+    );
+  }
+}
+
+class _NbaConfSection extends StatelessWidget {
+  final String label;
+  final List<_NbaEntry> entries;
+  const _NbaConfSection({required this.label, required this.entries});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(label,
+                style: const TextStyle(
+                  color: AppColors.durGold,
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                )),
+            const Spacer(),
+            Text('W   L',
+                style: TextStyle(
+                    color: AppColors.durTextMuted.withAlpha(180),
+                    fontSize: 9,
+                    letterSpacing: 0.5)),
+          ],
+        ),
+        ...entries.map((e) => _NbaRow(entry: e)),
+      ],
+    );
+  }
+}
+
+class _NbaRow extends StatelessWidget {
+  final _NbaEntry entry;
+  const _NbaRow({required this.entry});
+
+  @override
+  Widget build(BuildContext context) {
+    final isFirst = entry.pos == 1;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 0.5),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            child: Text('${entry.pos}',
+                style: TextStyle(
+                    color: isFirst ? AppColors.durGold : AppColors.durTextMuted,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600)),
+          ),
+          SizedBox(
+            width: 28,
+            child: Text(entry.abbr,
+                style: const TextStyle(
+                    color: AppColors.durTextSecondary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600)),
+          ),
+          Expanded(
+            child: Text(entry.shortName,
+                style: TextStyle(
+                    color:
+                        isFirst ? AppColors.durGold : AppColors.durTextPrimary,
+                    fontSize: 10,
+                    fontWeight: isFirst ? FontWeight.w600 : FontWeight.w400),
+                overflow: TextOverflow.ellipsis),
+          ),
+          SizedBox(
+            width: 22,
+            child: Text('${entry.wins}',
+                style: const TextStyle(
+                    color: AppColors.durTextPrimary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()]),
+                textAlign: TextAlign.right),
+          ),
+          SizedBox(
+            width: 22,
+            child: Text('${entry.losses}',
+                style: TextStyle(
+                    color: AppColors.durTextMuted.withAlpha(200),
+                    fontSize: 10,
+                    fontFeatures: const [FontFeature.tabularFigures()]),
+                textAlign: TextAlign.right),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 // ── Slide: Live Rates ─────────────────────────────────────────────────────────
 
@@ -381,9 +1022,9 @@ class _UgxRatesPanel extends StatelessWidget {
         final isUp = trend == 'up';
         final isDown = trend == 'down';
         final trendColor = isUp
-            ? const Color(0xFF26A69A)   // green — UGX strengthened
+            ? const Color(0xFF26A69A)
             : isDown
-                ? const Color(0xFFEF5350) // red — UGX weakened
+                ? const Color(0xFFEF5350)
                 : AppColors.durTextMuted;
         final trendIcon = isUp
             ? Icons.arrow_drop_up_rounded
@@ -433,7 +1074,6 @@ class _EurUsdPanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Label + current price
         Row(
           crossAxisAlignment: CrossAxisAlignment.baseline,
           textBaseline: TextBaseline.alphabetic,
@@ -461,21 +1101,19 @@ class _EurUsdPanel extends StatelessWidget {
         ),
         const SizedBox(height: 4),
 
-        // Sparkline
         SizedBox(
           height: 36,
           child: _EurUsdSparkline(closes: data.closes, color: chartColor),
         ),
         const SizedBox(height: 4),
 
-        // Bid / Ask
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            _BidAskChip(label: 'BID', value: data.bid,
-                color: const Color(0xFFEF5350)),
-            _BidAskChip(label: 'ASK', value: data.ask,
-                color: const Color(0xFF26A69A)),
+            _BidAskChip(
+                label: 'BID', value: data.bid, color: const Color(0xFFEF5350)),
+            _BidAskChip(
+                label: 'ASK', value: data.ask, color: const Color(0xFF26A69A)),
           ],
         ),
       ],
@@ -635,7 +1273,6 @@ class _InsightSlide extends ConsumerWidget {
                 mainAxisAlignment: MainAxisAlignment.end,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Label
                   Row(
                     children: [
                       Container(
@@ -656,7 +1293,6 @@ class _InsightSlide extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  // Quote
                   Text(
                     '"${q.quote}"',
                     style: const TextStyle(

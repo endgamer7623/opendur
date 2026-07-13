@@ -4,8 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:opendur/core/constants/app_colors.dart';
 
 /// Live clock and date display, ticks every second.
+///
+/// [slim] mode shows only the time (no date line, slightly smaller font).
 class TimeDateWidget extends StatefulWidget {
-  const TimeDateWidget({super.key});
+  final bool slim;
+  final double? fontSize; // Custom font size override
+  const TimeDateWidget({super.key, this.slim = false, this.fontSize});
 
   @override
   State<TimeDateWidget> createState() => _TimeDateWidgetState();
@@ -17,8 +21,18 @@ class _TimeDateWidgetState extends State<TimeDateWidget> {
 
   static const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   static const _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
   ];
 
   @override
@@ -53,20 +67,26 @@ class _TimeDateWidgetState extends State<TimeDateWidget> {
 
   @override
   Widget build(BuildContext context) {
+    final fontSize = widget.fontSize ?? (widget.slim ? 15 : 28);
+
+    final timeText = Text(
+      _time,
+      style: TextStyle(
+        color: AppColors.durTextPrimary,
+        fontSize: fontSize,
+        fontWeight: FontWeight.w300,
+        letterSpacing: 2,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    );
+
+    if (widget.slim) return timeText;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          _time,
-          style: const TextStyle(
-            color: AppColors.durTextPrimary,
-            fontSize: 28,
-            fontWeight: FontWeight.w300,
-            letterSpacing: 2,
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
-        ),
+        timeText,
         const SizedBox(height: 2),
         Text(
           _date,

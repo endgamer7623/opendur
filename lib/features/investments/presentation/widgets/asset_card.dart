@@ -5,6 +5,11 @@ import 'package:opendur/core/utils/currency_formatter.dart';
 import 'package:opendur/features/investments/domain/investment_model.dart';
 import 'roi_badge.dart';
 
+// ── Dark palette (shared look with the Home / Bills screens) ─────────────────
+const _surface = Color(0xFF161719);
+const _cardBorder = Color(0x14FFFFFF);
+const _accent = AppColors.investmentsColor; // gold
+
 class AssetCard extends StatelessWidget {
   final InvestmentModel investment;
   final VoidCallback? onTap;
@@ -30,14 +35,14 @@ class AssetCard extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: AppColors.lightSurface,
+          color: _surface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: inv.isMaturingSoon
-                ? AppColors.warning.withOpacity(0.5)
+                ? AppColors.warning.withValues(alpha: 0.5)
                 : inv.isMatured
-                ? AppColors.positive.withOpacity(0.4)
-                : AppColors.lightBorder,
+                ? AppColors.positive.withValues(alpha: 0.4)
+                : _cardBorder,
           ),
         ),
         child: Column(
@@ -54,14 +59,17 @@ class AssetCard extends StatelessWidget {
                     children: [
                       Text(
                         inv.name,
-                        style: AppTextStyles.labelMedium,
+                        style: AppTextStyles.labelMedium.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       Text(
                         inv.institution,
                         style: AppTextStyles.labelSmall.copyWith(
-                          color: AppColors.lightTextSecondary,
+                          color: Colors.white54,
                         ),
                       ),
                     ],
@@ -80,7 +88,7 @@ class AssetCard extends StatelessWidget {
                   child: _ValueCell(
                     label: 'Current value',
                     value: CurrencyFormatter.compact(currentValue, currency: inv.currency),
-                    valueColor: AppColors.investmentsColor,
+                    valueColor: _accent,
                   ),
                 ),
                 Expanded(
@@ -115,7 +123,7 @@ class AssetCard extends StatelessWidget {
             // ── Action buttons ───────────────────────────────────────────
             if (hasAction) ...[
               const SizedBox(height: 12),
-              const Divider(height: 1),
+              const Divider(height: 1, color: _cardBorder),
               const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -156,15 +164,13 @@ class _ValueCell extends StatelessWidget {
       children: [
         Text(
           label,
-          style: AppTextStyles.labelXSmall.copyWith(
-            color: AppColors.lightTextSecondary,
-          ),
+          style: AppTextStyles.labelXSmall.copyWith(color: Colors.white38),
         ),
         const SizedBox(height: 2),
         Text(
           value,
           style: AppTextStyles.amountSmall.copyWith(
-            color: valueColor ?? AppColors.lightTextPrimary,
+            color: valueColor ?? Colors.white,
           ),
         ),
       ],
@@ -192,16 +198,16 @@ class _MaturityChip extends StatelessWidget {
       chipColor = AppColors.warning;
       label = '⏳ Matures in $days day${days == 1 ? '' : 's'}';
     } else {
-      chipColor = AppColors.lightTextSecondary;
+      chipColor = Colors.white54;
       label = '📅 $days days to maturity';
     }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: chipColor.withOpacity(0.1),
+        color: chipColor.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: chipColor.withOpacity(0.3)),
+        border: Border.all(color: chipColor.withValues(alpha: 0.3)),
       ),
       child: Text(
         label,
@@ -227,16 +233,12 @@ class _UnitsRow extends StatelessWidget {
       children: [
         Text(
           '${inv.units.toStringAsFixed(0)} units',
-          style: AppTextStyles.labelSmall.copyWith(
-            color: AppColors.lightTextSecondary,
-          ),
+          style: AppTextStyles.labelSmall.copyWith(color: Colors.white54),
         ),
         const SizedBox(width: 8),
         Text(
           'Buy: ${CurrencyFormatter.format(inv.pricePerUnit, currency: inv.currency)}',
-          style: AppTextStyles.labelSmall.copyWith(
-            color: AppColors.lightTextSecondary,
-          ),
+          style: AppTextStyles.labelSmall.copyWith(color: Colors.white54),
         ),
         const SizedBox(width: 8),
         Text(
@@ -256,9 +258,7 @@ class _UnitsRow extends StatelessWidget {
           const Spacer(),
           Text(
             'Updated ${_daysAgo(inv.lastPriceUpdate!)}',
-            style: AppTextStyles.labelXSmall.copyWith(
-              color: AppColors.lightTextSecondary,
-            ),
+            style: AppTextStyles.labelXSmall.copyWith(color: Colors.white38),
           ),
         ],
       ],
@@ -289,9 +289,9 @@ class _ActionButton extends StatelessWidget {
     return TextButton.icon(
       onPressed: onTap,
       icon: Icon(icon, size: 14),
-      label: Text(label, style: AppTextStyles.labelSmall),
+      label: Text(label, style: AppTextStyles.labelSmall.copyWith(color: _accent)),
       style: TextButton.styleFrom(
-        foregroundColor: AppColors.investmentsColor,
+        foregroundColor: _accent,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       ),
     );

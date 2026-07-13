@@ -202,6 +202,8 @@ Map<String, dynamic> _buildFinancialContext({
       },
     if (statementCtx != null) 'bank_statement': statementCtx,
     if (exchangeRates != null) 'exchange_rates': exchangeRates,
+    // Phase 3 will populate evidence reconciliation data from the evidence router
+    'reconciliation': null,
   };
 }
 

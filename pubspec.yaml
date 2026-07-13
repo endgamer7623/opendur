@@ -105,6 +105,7 @@ flutter:
     - assets/persona_beliefs.json
     - assets/response_styles.json
     - assets/task_confirmations.json
+    - assets/logos/
 
 flutter_launcher_icons:
   android: true

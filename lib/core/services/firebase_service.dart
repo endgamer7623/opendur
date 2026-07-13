@@ -82,4 +82,8 @@ class FirebaseService {
     );
     return users.doc(uid).collection('chat_messages');
   }
+
+  CollectionReference<Map<String, dynamic>> evidence(String uid) {
+    return users.doc(uid).collection('evidence');
+  }
 }

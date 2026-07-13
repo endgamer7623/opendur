@@ -92,7 +92,7 @@ ArchWidget.initState() → _startListening()
     WASAPI mic capture (record package)
     silence detection → buffer flush
     POST /api/v1/transcribe/audio (multipart WAV)
-    Whisper → text
+    AssemblyAI → text
   VoiceService: if finance keyword → financePanelStream.add(true)
                 else → onResult(text, isFinal=true) → ArchWidget._handleUtterance()
                      → widget.onCommand(text) → ComputerControlService.chat()
@@ -125,7 +125,7 @@ MediaQuery(size: Size(390, 844))
 ### How data flows
 
 - Flutter reads Firestore **directly** via SDK (real-time streams) for bills, savings, investments, income, chat history, trades.
-- Flutter calls the **FastAPI backend** via Dio with Bearer JWT auth for: allocation runs, AI chat, computer control, Whisper STT, trade CRUD, trading intelligence, news, villain quotes, exchange rates.
+- Flutter calls the **FastAPI backend** via Dio with Bearer JWT auth for: allocation runs, AI chat, computer control, AssemblyAI STT, trade CRUD, trading intelligence, news, villain quotes, exchange rates.
 - The backend writes allocation results back to Firestore via `firebase-admin` SDK.
 
 ### Six app tabs (GoRouter shell — finance panel)

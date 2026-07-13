@@ -1,165 +1,115 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_screenutil/flutter_screenutil.dart';
-import 'package:opendur/core/constants/app_colors.dart';
-import 'package:opendur/core/constants/app_text_styles.dart';
 import 'package:opendur/core/utils/app_date_utils.dart';
 import 'package:opendur/core/utils/currency_formatter.dart';
 import 'package:opendur/features/bills/domain/bill_model.dart';
+import 'bill_brand.dart';
 
-class BillTile extends StatelessWidget {
+/// A single coloured payment card in the overlapping bills stack.
+///
+/// - Tap        → toggle paid / unpaid
+/// - Long-press → actions (edit / delete)
+class BillCard extends StatelessWidget {
   final BillModel bill;
-  final VoidCallback? onTogglePaid;
-  final VoidCallback? onEdit;
-  final VoidCallback? onDelete;
+  final BillBrand brand;
+  final double height;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
 
-  const BillTile({
+  const BillCard({
     super.key,
     required this.bill,
-    this.onTogglePaid,
-    this.onEdit,
-    this.onDelete,
+    required this.brand,
+    required this.height,
+    this.onTap,
+    this.onLongPress,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Dismissible(
-      key: Key(bill.id),
-      direction: DismissDirection.endToStart,
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 24),
-        color: AppColors.negative.withValues(alpha: 0.15),
-        child: const Icon(Icons.delete_outline, color: AppColors.negative),
-      ),
-      confirmDismiss: (_) async => onDelete != null
-          ? await _confirmDelete(context)
-          : false,
-      onDismissed: (_) => onDelete?.call(),
+    // Dark overlay on every tab: darken the brand colour but stay opaque.
+    final cardColor = Color.alphaBlend(
+      Colors.black.withValues(alpha: 0.4),
+      brand.color,
+    );
+    const on = Colors.white;
+    final paid = bill.isPaid;
+
+    return GestureDetector(
+      onTap: onTap,
+      onLongPress: onLongPress,
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        padding: const EdgeInsets.all(14),
+        height: height,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
         decoration: BoxDecoration(
-          color: AppColors.lightSurface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: bill.isOverdue
-                ? AppColors.billsColor.withValues(alpha: 0.4)
-                : AppColors.lightBorder,
-          ),
+          color: cardColor,
+          // Rounded top, square bottom — the tabs tuck under each other.
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          boxShadow: const [
+            // Upward shadow so each card lifts off the one it overlaps.
+            BoxShadow(
+              color: Color(0x66000000),
+              blurRadius: 18,
+              offset: Offset(0, -4),
+            ),
+          ],
         ),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Category icon
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: _accentColor.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Center(
-                child: Text(bill.category.icon,
-                    style: const TextStyle(fontSize: 18)),
-              ),
-            ),
-            const SizedBox(width: 12),
-
-            // Bill info
+            _LogoBadge(brand: brand, bill: bill),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(bill.name, style: AppTextStyles.labelLarge),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      _DueChip(bill: bill),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          bill.category.label,
-                          style: AppTextStyles.labelSmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (bill.autoPay && !bill.isPaid) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.billsColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text('Auto',
-                              style: AppTextStyles.labelSmall.copyWith(
-                                  color: AppColors.billsColor, fontSize: 10.sp)),
-                        ),
-                      ],
-                    ],
+                  Text(
+                    bill.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: on,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      decoration: paid ? TextDecoration.lineThrough : null,
+                    ),
                   ),
-                  if (!bill.isPaid && bill.allocatedAmount > 0) ...[
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: LinearProgressIndicator(
-                        value: bill.allocationProgress,
-                        backgroundColor: AppColors.lightBorder,
-                        color: bill.isFullyFunded
-                            ? AppColors.positive
-                            : AppColors.billsColor,
-                        minHeight: 4,
-                      ),
+                  const SizedBox(height: 3),
+                  Text(
+                    _subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: on.withValues(alpha: 0.7),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${CurrencyFormatter.compact(bill.allocatedAmount)} / ${CurrencyFormatter.compact(bill.amount)} saved',
-                      style: AppTextStyles.labelSmall.copyWith(
-                          color: AppColors.lightTextSecondary, fontSize: 10.sp),
-                    ),
-                  ],
+                  ),
                 ],
               ),
             ),
-
-            // Amount + toggle
+            const SizedBox(width: 10),
             Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  CurrencyFormatter.compact(bill.amount,
-                      currency: bill.currency),
-                  style: AppTextStyles.amountSmall.copyWith(
-                    color: bill.isPaid
-                        ? AppColors.lightTextMuted
-                        : AppColors.lightTextPrimary,
-                    decoration:
-                        bill.isPaid ? TextDecoration.lineThrough : null,
+                  CurrencyFormatter.compact(
+                    bill.amount,
+                    currency: bill.currency,
+                  ),
+                  style: TextStyle(
+                    color: on,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 4),
-                GestureDetector(
-                  onTap: onTogglePaid,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: bill.isPaid
-                          ? AppColors.positive.withValues(alpha: 0.15)
-                          : AppColors.lightBorder,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      bill.isPaid ? '✓ Paid' : 'Mark paid',
-                      style: AppTextStyles.labelSmall.copyWith(
-                        color: bill.isPaid
-                            ? AppColors.positive
-                            : AppColors.lightTextSecondary,
-                      ),
-                    ),
-                  ),
+                const SizedBox(height: 7),
+                _ProgressDots(
+                  filled: paid
+                      ? 4
+                      : (bill.allocationProgress * 4).ceil().clamp(0, 4),
+                  onColor: on,
                 ),
               ],
             ),
@@ -169,62 +119,71 @@ class BillTile extends StatelessWidget {
     );
   }
 
-  Color get _accentColor =>
-      bill.isOverdue ? AppColors.negative : AppColors.billsColor;
-
-  Future<bool> _confirmDelete(BuildContext context) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: Text('Delete "${bill.name}"?'),
-        content: const Text('This action cannot be undone.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.negative,
-                foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    return result ?? false;
+  String get _subtitle {
+    if (bill.isPaid) return 'Paid';
+    if (bill.isOverdue) return AppDateUtils.dueLabel(bill.nextDueDate);
+    return AppDateUtils.shortDate(bill.nextDueDate);
   }
 }
 
-class _DueChip extends StatelessWidget {
+class _LogoBadge extends StatelessWidget {
+  final BillBrand brand;
   final BillModel bill;
-  const _DueChip({required this.bill});
+
+  const _LogoBadge({required this.brand, required this.bill});
 
   @override
   Widget build(BuildContext context) {
-    if (bill.isPaid) {
-      return _chip('Paid', AppColors.positive);
-    }
-    if (bill.isOverdue) {
-      return _chip('Overdue', AppColors.negative);
-    }
-    final days = bill.daysUntilDue;
-    if (days <= 3) {
-      return _chip(AppDateUtils.dueLabel(bill.nextDueDate), AppColors.warning);
-    }
-    return _chip(AppDateUtils.dueLabel(bill.nextDueDate),
-        AppColors.lightTextSecondary);
+    return Container(
+      width: 46,
+      height: 46,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.black.withValues(alpha: 0.06)),
+      ),
+      alignment: Alignment.center,
+      child: brand.asset != null
+          ? Padding(
+              padding: const EdgeInsets.all(9),
+              child: Image.asset(
+                brand.asset!,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
+                errorBuilder: (_, _, _) => _emoji(),
+              ),
+            )
+          : _emoji(),
+    );
   }
 
-  Widget _chip(String label, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(label,
-          style: AppTextStyles.labelSmall.copyWith(color: color)),
+  Widget _emoji() =>
+      Text(bill.category.icon, style: const TextStyle(fontSize: 20));
+}
+
+class _ProgressDots extends StatelessWidget {
+  final int filled;
+  final Color onColor;
+
+  const _ProgressDots({required this.filled, required this.onColor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < 4; i++) ...[
+          Container(
+            width: 5,
+            height: 5,
+            decoration: BoxDecoration(
+              color: onColor.withValues(alpha: i < filled ? 0.95 : 0.32),
+              shape: BoxShape.circle,
+            ),
+          ),
+          if (i != 3) const SizedBox(width: 3),
+        ],
+      ],
     );
   }
 }

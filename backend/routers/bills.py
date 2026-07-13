@@ -36,6 +36,12 @@ class BillResponse(BaseModel):
     notes: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    # Verification layer
+    verification_state: str = "attested"
+    verified_evidence_id: Optional[str] = None
+    verified_at: Optional[datetime] = None
+    expected_counterparties: list[str] = []
+    payment_method_hint: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -87,6 +93,11 @@ def _doc_to_bill(doc) -> BillResponse:
         notes=data.get("notes"),
         created_at=_ts(data.get("createdAt")),
         updated_at=_ts(data.get("updatedAt")),
+        verification_state=data.get("verificationState", "attested"),
+        verified_evidence_id=data.get("verifiedEvidenceId"),
+        verified_at=_ts(data.get("verifiedAt")),
+        expected_counterparties=data.get("expectedCounterparties") or [],
+        payment_method_hint=data.get("paymentMethodHint"),
     )
 
 
@@ -128,6 +139,11 @@ _CAMEL_MAP = {
     "paid_at": "paidAt",
     "created_at": "createdAt",
     "updated_at": "updatedAt",
+    "verification_state": "verificationState",
+    "verified_evidence_id": "verifiedEvidenceId",
+    "verified_at": "verifiedAt",
+    "expected_counterparties": "expectedCounterparties",
+    "payment_method_hint": "paymentMethodHint",
 }
 
 
@@ -195,6 +211,19 @@ async def create_bill(
     bill_id = str(uuid.uuid4())
     print(f"📋 [bills] create_bill: uid={uid}, name='{payload.name}', amount={payload.amount:,.0f}")
 
+    # Infer paymentMethodHint and initial verificationState
+    payment_hint = payload.payment_method_hint
+    category_str = payload.category if isinstance(payload.category, str) else payload.category.value
+    if not payment_hint and category_str == "subscription":
+        payment_hint = "subscription"
+
+    if payment_hint == "cash":
+        initial_vs = "not_applicable"
+    elif payment_hint == "subscription" or category_str == "subscription":
+        initial_vs = "evidence_pending"
+    else:
+        initial_vs = "attested"
+
     # Write camelCase keys — Flutter reads these directly via freezed fromJson
     data = {
         "id": bill_id,
@@ -209,6 +238,11 @@ async def create_bill(
         "notes": payload.notes,
         "isPaid": False,
         "allocatedAmount": 0.0,
+        "verificationState": initial_vs,
+        "verifiedEvidenceId": None,
+        "verifiedAt": None,
+        "expectedCounterparties": [],
+        "paymentMethodHint": payment_hint,
         "createdAt": SERVER_TIMESTAMP,
         "updatedAt": SERVER_TIMESTAMP,
     }
@@ -284,26 +318,44 @@ async def mark_bill_paid(
     data = doc.to_dict()
     frequency = data.get("frequency", "once")
     current_due = data.get("nextDueDate")
+    payment_hint = data.get("paymentMethodHint")
+    category_str = data.get("category", "other")
 
     if hasattr(current_due, "datetime"):
         current_due = current_due.datetime
 
+    # Determine new verification state based on how user pays
+    # verified is NEVER set here — that's the matcher's job exclusively
+    if payment_hint == "cash":
+        new_vs = "not_applicable"
+    elif payment_hint == "subscription" or category_str == "subscription":
+        new_vs = "evidence_pending"
+    else:
+        new_vs = "attested"
+
     if frequency != "once" and current_due:
         next_due = _next_due_date(current_due, frequency)
-        print(f"📋 [bills] mark_bill_paid: recurring bill, next_due={next_due.date()}")
+        print(f"📋 [bills] mark_bill_paid: recurring bill, next_due={next_due.date()}, vs={new_vs}")
+        # New cycle — clear old evidence pointers; set fresh verification state
         updates = {
             "isPaid": False,
             "allocatedAmount": 0.0,
             "nextDueDate": next_due,
             "paidAt": SERVER_TIMESTAMP,
             "updatedAt": SERVER_TIMESTAMP,
+            "verificationState": new_vs,
+            "verifiedEvidenceId": None,
+            "verifiedAt": None,
         }
     else:
-        print(f"📋 [bills] mark_bill_paid: one-time bill, isPaid=True")
+        print(f"📋 [bills] mark_bill_paid: one-time bill, isPaid=True, vs={new_vs}")
         updates = {
             "isPaid": True,
             "paidAt": SERVER_TIMESTAMP,
             "updatedAt": SERVER_TIMESTAMP,
+            "verificationState": new_vs,
+            "verifiedEvidenceId": None,
+            "verifiedAt": None,
         }
 
     ref.update(updates)
@@ -330,6 +382,9 @@ async def mark_bill_unpaid(
         "isPaid": False,
         "paidAt": None,
         "updatedAt": SERVER_TIMESTAMP,
+        "verificationState": "attested",
+        "verifiedEvidenceId": None,
+        "verifiedAt": None,
     })
     print(f"✅ [bills] mark_bill_unpaid: done bill_id={bill_id}")
     return _doc_to_bill(ref.get())

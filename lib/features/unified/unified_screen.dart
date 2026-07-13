@@ -14,6 +14,7 @@ import 'package:opendur/core/services/voice_service.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
 import 'package:opendur/core/utils/window_manager_helper.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:opendur/features/unified/widgets/api_status_widget.dart';
 import 'package:opendur/features/unified/widgets/arch_widget.dart';
 import 'package:opendur/features/unified/widgets/finance_panel_overlay.dart';
 import 'package:opendur/features/unified/widgets/time_date_widget.dart';
@@ -50,6 +51,11 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   // Shared chat history for AI commands from arch + search bar
   final List<Map<String, dynamic>> _chatHistory = [];
 
+  // ── Idle system ───────────────────────────────────────────────────────────
+  static const _kIdleTimeout = Duration(minutes: 5);
+  bool _isIdle = false;
+  Timer? _idleTimer;
+
   @override
   void initState() {
     super.initState();
@@ -70,17 +76,22 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.listenManual(authStateProvider, (_, next) {
         if (next.valueOrNull != null) {
-          ComputerControlService.instance.getSystemInfo().then((_) {
-            debugPrint('🖥️ [Unified] System info fetched');
-          }).catchError((e) {
-            debugPrint('🖥️ [Unified] System info error: $e');
-          });
+          ComputerControlService.instance
+              .getSystemInfo()
+              .then((_) {
+                debugPrint('🖥️ [Unified] System info fetched');
+              })
+              .catchError((e) {
+                debugPrint('🖥️ [Unified] System info error: $e');
+              });
         }
       }, fireImmediately: true);
     });
 
     BackgroundSensorService.instance.start();
     Mode0PersonalityService.instance.start(); // fire-and-forget async
+
+    _resetIdleTimer(); // start the 5-minute idle countdown
 
     // Listen for finance panel open/close voice commands.
     _financeSub = VoiceService.instance.financePanelStream.listen((open) {
@@ -95,11 +106,47 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
 
   @override
   void dispose() {
+    _idleTimer?.cancel();
     _financeSub?.cancel();
     _financeCtrl.dispose();
     Mode0PersonalityService.instance.stop();
     BackgroundSensorService.instance.stop();
     super.dispose();
+  }
+
+  // ── Idle helpers ──────────────────────────────────────────────────────────
+
+  void _resetIdleTimer() {
+    _idleTimer?.cancel();
+    if (_isIdle) {
+      // Expand window first, then switch content once the frame at the larger
+      // size has been committed — avoids the full column rendering in 160px.
+      if (!ref.read(financePanelProvider)) {
+        WindowManagerHelper.setUnifiedMode().then((_) {
+          if (mounted) setState(() => _isIdle = false);
+        });
+      } else {
+        setState(() => _isIdle = false);
+      }
+    }
+    _idleTimer = Timer(_kIdleTimeout, _enterIdle);
+  }
+
+  void _enterIdle() {
+    if (!mounted) return;
+    // Don't idle while the finance panel is open.
+    if (ref.read(financePanelProvider)) {
+      _idleTimer = Timer(_kIdleTimeout, _enterIdle);
+      return;
+    }
+    // Switch to empty content - the window manager handles the island display
+    setState(() => _isIdle = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        // Set window to island size at top center with native appearance
+        WindowManagerHelper.setIdleMode();
+      }
+    });
   }
 
   // ── Finance panel lifecycle ───────────────────────────────────────────────
@@ -130,6 +177,7 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   // ── AI command handler (shared between arch + search bar) ─────────────────
 
   Future<void> _handleCommand(String text) async {
+    _resetIdleTimer();
     Mode0PersonalityService.instance.notifyInteraction();
     _chatHistory.add({'role': 'user', 'content': text});
     final result = await ComputerControlService.instance.chat(
@@ -151,9 +199,8 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     );
 
     // ── Tier-1: mood-colored offline confirmation (always speaks) ────────────
-    final confirmation = await Tier1ConfirmationService.instance.selectConfirmation(
-      actions: result.actions,
-    );
+    final confirmation = await Tier1ConfirmationService.instance
+        .selectConfirmation(actions: result.actions);
     if (confirmation.isNotEmpty) {
       await VoiceService.instance.speak(confirmation);
     } else {
@@ -178,6 +225,42 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     }
   }
 
+  // ── Content builders ──────────────────────────────────────────────────────
+
+  /// Full sidebar layout — all widgets, 280×520 window.
+  Widget _buildFullContent() {
+    return Column(
+      key: const ValueKey('full'),
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        const SizedBox(height: 6),
+        ArchWidget(onCommand: _handleCommand),
+        const SizedBox(height: 14),
+        const WeatherWidget(),
+        const SizedBox(height: 14),
+        UnifiedSearchBar(
+          onCommand: _handleCommand,
+          onShowFinances: _openFinance,
+        ),
+        const SizedBox(height: 12),
+        _FinanceButton(onTap: _openFinance),
+        const SizedBox(height: 10),
+        Expanded(child: SlideshowWidget(onOpenFinances: _openFinance)),
+        const SizedBox(height: 6),
+        const TimeDateWidget(),
+        const SizedBox(height: 3),
+        const ApiStatusWidget(),
+        const SizedBox(height: 3),
+      ],
+    );
+  }
+
+  /// Empty content for idle mode - the window itself is the Dynamic Island.
+  Widget _buildIdleContent() {
+    // Return an empty container since the window manager handles the display
+    return Container(key: const ValueKey('idle'), color: Colors.transparent);
+  }
+
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
@@ -185,107 +268,65 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     final isFinanceOpen = ref.watch(financePanelProvider);
     final isPinned = ref.watch(pinnedProvider);
 
-    // Toggle always-on-top whenever pin state changes.
-    ref.listen<bool>(pinnedProvider, (_, pinned) {
-      if (defaultTargetPlatform == TargetPlatform.windows) {
-        windowManager.setAlwaysOnTop(pinned);
-      }
-    });
-
-    // Keep personality engine informed when finance panel opens or closes
-    // (suppresses proactive remarks while the finance overlay is visible).
-    ref.listen<bool>(financePanelProvider, (_, isOpen) {
-      Mode0PersonalityService.instance.setFinancePanelOpen(isOpen);
-    });
-
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          // ── Rounded sidebar shell — opaque when a bright window is behind ──
-          ValueListenableBuilder<bool>(
-            valueListenable: BackgroundSensorService.instance.isLightBackground,
-            builder: (context, isLight, child) => ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 600),
-                curve: Curves.easeInOut,
-                width: double.infinity,
-                height: double.infinity,
-                decoration: BoxDecoration(
-                  color: AppColors.durDark.withAlpha(isLight ? 220 : 102),
-                  borderRadius: BorderRadius.circular(10),
+    return Listener(
+      // Only pointer DOWN (click/tap) wakes the app from idle.
+      onPointerDown: (_) => _resetIdleTimer(),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: [
+            // ── Rounded sidebar shell — opaque when a bright window is behind ──
+            ValueListenableBuilder<bool>(
+              valueListenable:
+                  BackgroundSensorService.instance.isLightBackground,
+              builder: (context, isLight, child) => ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 600),
+                  curve: Curves.easeInOut,
+                  width: double.infinity,
+                  height: double.infinity,
+                  decoration: BoxDecoration(
+                    color: AppColors.durDark.withAlpha(isLight ? 220 : 102),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: child,
                 ),
-                child: child,
               ),
-            ),
-            child: Stack(
+              child: Stack(
                 children: [
                   SafeArea(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const SizedBox(height: 6),
-                          ArchWidget(onCommand: _handleCommand),
-                          const SizedBox(height: 14),
-                          const WeatherWidget(),
-                          const SizedBox(height: 14),
-                          UnifiedSearchBar(
-                            onCommand: _handleCommand,
-                            onShowFinances: _openFinance,
-                          ),
-                          const SizedBox(height: 12),
-                          _FinanceButton(onTap: _openFinance),
-                          const SizedBox(height: 10),
-                          Expanded(
-                            child: SlideshowWidget(onOpenFinances: _openFinance),
-                          ),
-                          const SizedBox(height: 6),
-                          const TimeDateWidget(),
-                          const SizedBox(height: 8),
-                        ],
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
                       ),
-                    ),
-                  ),
-
-                  // Pin button — top-right corner
-                  Positioned(
-                    top: 10,
-                    right: 12,
-                    child: GestureDetector(
-                      onTap: () => ref.read(pinnedProvider.notifier).state = !isPinned,
-                      child: Tooltip(
-                        message: isPinned ? 'Unpin — allow apps on top' : 'Pin — keep on top',
-                        child: Icon(
-                          isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                          size: 14,
-                          color: isPinned ? AppColors.durGold : AppColors.durTextMuted,
-                        ),
-                      ),
+                      child: _isIdle
+                          ? _buildIdleContent()
+                          : _buildFullContent(),
                     ),
                   ),
                 ],
               ),
-          ),
-
-          // ── Finance panel — slides up from the bottom ─────────────────────
-          if (isFinanceOpen)
-            AnimatedBuilder(
-              animation: _financeAnim,
-              builder: (context, child) {
-                final offset = (1.0 - _financeAnim.value) * 844.0;
-                return Transform.translate(
-                  offset: Offset(0, offset),
-                  child: child,
-                );
-              },
-              child: FinancePanelOverlay(onClose: _closeFinance),
             ),
-        ],
+
+            // ── Finance panel — slides up from the bottom ─────────────────────
+            if (isFinanceOpen)
+              AnimatedBuilder(
+                animation: _financeAnim,
+                builder: (context, child) {
+                  final offset = (1.0 - _financeAnim.value) * 844.0;
+                  return Transform.translate(
+                    offset: Offset(0, offset),
+                    child: child,
+                  );
+                },
+                child: FinancePanelOverlay(onClose: _closeFinance),
+              ),
+          ],
+        ),
       ),
-    );
+    ); // closes Listener + Scaffold
   }
 }
 
@@ -308,8 +349,11 @@ class _FinanceButton extends StatelessWidget {
         child: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.account_balance_wallet_rounded,
-                color: AppColors.durGold, size: 16),
+            Icon(
+              Icons.account_balance_wallet_rounded,
+              color: AppColors.durGold,
+              size: 16,
+            ),
             SizedBox(width: 8),
             Text(
               'Open Finances',
@@ -321,8 +365,11 @@ class _FinanceButton extends StatelessWidget {
               ),
             ),
             SizedBox(width: 6),
-            Icon(Icons.keyboard_arrow_up_rounded,
-                color: AppColors.durGold, size: 16),
+            Icon(
+              Icons.keyboard_arrow_up_rounded,
+              color: AppColors.durGold,
+              size: 16,
+            ),
           ],
         ),
       ),

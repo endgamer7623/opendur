@@ -1,8 +1,10 @@
-# OpenDur — Personal Finance OS
+# OpenDur — Documentation Index
 
 > **Your money. Your future. On autopilot.**
 
-OpenDur is an AI-powered personal finance app built for the Ugandan market (UGX). It intelligently allocates your income across bills, savings goals, and investments using a priority-based engine that thinks like a financial advisor.
+OpenDur is a Windows-first personal finance OS: an always-on-top 280×520 sidebar with a voice-controlled AI computer assistant (DUR), a slide-up finance panel (bills, savings, investments, trading), an LLM-powered income allocation engine with self-imposed spending locks, and an evidence-based bill reconciliation layer that verifies "paid" against real SMS/email transactions instead of trusting a checkbox.
+
+For the full feature tour, environment setup, and API reference in one place, start with the [root README](../README.md). This folder holds the deep-dive references.
 
 ---
 
@@ -10,35 +12,43 @@ OpenDur is an AI-powered personal finance app built for the Ugandan market (UGX)
 
 | Feature | Description |
 |---------|-------------|
-| **Bills Vault** | Track recurring and one-time bills. Auto-pay, due-date tracking, progress bars per bill. |
-| **Savings Core** | Goal-based savings containers. Emergency fund + general savings always present. |
-| **Investment Wallet** | Track investment assets. AI suggests top-ups per income event. |
-| **Allocation Engine** | Smart 8-step income splitter — urgency scoring, reserve buffer, emergency mode. |
-| **AI Assistant** | Chat with your finances. Powered by OpenAI / Anthropic. |
-| **Push Notifications** | FCM alerts for overdue bills, underfunded warnings, allocation summaries. |
+| **Unified Sidebar** | 280×520 always-on-top overlay — voice pill, weather, search, slideshow, API health dots, clock |
+| **DUR Computer Control** | Full Windows automation via a 30-tool Claude/Ollama race — apps, windows, mouse/keyboard, browser, files, Spotify |
+| **Bills Vault** | Track recurring and one-time bills. Auto-pay, due-date tracking, per-bill verification state |
+| **Evidence & Reconciliation** | Parses SMS forwards and Gmail receipts, fuzzy-matches them to bills, and marks payments `verified` instead of just `attested` |
+| **Savings Core** | Goal-based savings containers. Emergency fund + general savings always present |
+| **Investment Wallet** | Track investment assets across lock-until-maturity, toppable, and ongoing-cashflow types |
+| **Allocation Engine v3** | LLM (Claude/GPT-4o) reads the full financial context and decides the entire income split itself, with per-item reasoning and self-imposed 7/14/30-day spending locks |
+| **DUR Financial Assistant** | Chat that can directly create/update/pay bills, log income, and trigger allocations |
+| **Trading Intelligence** | Claude + live web search analyses forex/gold/silver conditions and returns a structured trade signal |
+| **Tier-2 Personality** | Mood-conditioned task confirmations (offline) plus a Mistral Medium opinion layer that can hold and defend positions |
+| **Push Notifications** | FCM alerts for overdue bills, underfunded warnings, allocation summaries |
 
 ---
 
 ## Tech Stack
 
-### Mobile App (Flutter)
+### Flutter App
 - **Language**: Dart (Flutter SDK ^3.11.5)
 - **State management**: Riverpod 2 + `riverpod_annotation`
-- **Navigation**: `go_router` 13
+- **Navigation**: `go_router` — root router (auth/sidebar) + a separate `wallpaperRouterProvider` for the finance panel's 6-tab shell
 - **Networking**: Dio 5 (REST to FastAPI backend)
-- **Database**: Firebase Firestore (real-time), Hive (local cache)
+- **Database**: Firebase Firestore (real-time, read directly from the client)
 - **Auth**: Firebase Auth + Google Sign-In
-- **Charts**: `fl_chart`
-- **Code generation**: `freezed`, `json_serializable`
+- **Charts**: `fl_chart`; TradingView candlestick charts via platform-conditional WebView
+- **Code generation**: `freezed`, `json_serializable`, `riverpod_generator`
+- **Window management**: `window_manager` (frameless, always-on-top, resizable)
 
 ### Backend (Python / FastAPI)
 - **Language**: Python 3.12
 - **Framework**: FastAPI 0.111 + Uvicorn
 - **Database**: Google Firestore (via `firebase-admin`)
 - **Auth**: Firebase ID token verification
-- **AI**: OpenAI 1.30 + Anthropic 0.27
-- **Scheduler**: APScheduler 3.10 (daily bill reminders, auto-pay)
+- **AI**: Anthropic Claude (primary), OpenAI GPT-4o (fallback), Ollama (local/cloud third race candidate), Mistral Medium (Tier-2 opinions)
+- **Speech**: AssemblyAI (STT, sole provider) + ElevenLabs (TTS, primary) + `flutter_tts` (local fallback)
+- **Scheduler**: APScheduler (daily bill reminders, auto-pay, underfunded checks, weekly price sync)
 - **Notifications**: Firebase Cloud Messaging (FCM)
+- **Matching**: `rapidfuzz` fuzzy string scoring for evidence-to-bill reconciliation
 
 ---
 
@@ -54,7 +64,7 @@ uvicorn main:app --reload
 
 # Frontend (Flutter)
 flutter pub get
-flutter run
+flutter run -d windows
 ```
 
 ---
@@ -63,10 +73,10 @@ flutter run
 
 | File | Contents |
 |------|----------|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flow, key decisions |
-| [BACKEND.md](BACKEND.md) | All API endpoints, models, routers |
-| [FLUTTER.md](FLUTTER.md) | App structure, screens, state management |
-| [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md) | 8-step income allocation algorithm |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flow, window/auth state machines, LLM routing |
+| [BACKEND.md](BACKEND.md) | All API endpoints, models, routers, services |
+| [FLUTTER.md](FLUTTER.md) | App structure, screens, navigation, state management, design system |
+| [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md) | LLM-powered allocation decision schema, prompt, and spending-lock friction system |
 | [SETUP.md](SETUP.md) | Local development setup guide |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Production deployment guide |
 
@@ -76,23 +86,25 @@ flutter run
 
 ```
 opendur/
-├── backend/                # FastAPI Python backend
-│   ├── core/               # Config, Firebase init, dependencies
-│   ├── models/             # Pydantic request/response models
-│   ├── routers/            # API route handlers (8 routers)
-│   ├── services/           # Business logic (engine, notifications, scheduler)
-│   ├── tests/              # Backend tests
-│   └── main.py             # App entry point
+├── backend/                 # FastAPI Python backend
+│   ├── core/                # Config, Firebase init, dependencies
+│   ├── models/               # Pydantic request/response + Firestore models
+│   ├── routers/               # API route handlers (21 routers)
+│   ├── services/               # Business logic
+│   │   └── evidence/             # SMS/email parsing, matching, normalisation
+│   ├── tests/                # Backend tests
+│   └── main.py                # App entry point
 │
-├── lib/                    # Flutter app
-│   ├── core/               # Constants, router, services, utils
-│   ├── features/           # Feature modules (auth, bills, savings, ...)
-│   ├── shared/             # Providers, widgets shared across features
-│   ├── app.dart            # MaterialApp + Riverpod setup
-│   └── main.dart           # Flutter entry point
+├── lib/                     # Flutter app
+│   ├── core/                 # Constants, router, services, utils
+│   ├── features/               # Feature modules (auth, bills, savings, unified, ...)
+│   ├── shared/                 # Providers, widgets shared across features
+│   ├── app.dart                # MaterialApp + Riverpod setup (280×520 ScreenUtil)
+│   └── main.dart               # Flutter entry point
 │
-├── assets/                 # Images, Lottie animations
-├── android/                # Android platform files
-├── ios/                    # iOS platform files
-└── docs/                   # This documentation folder
+├── assets/                  # Images, Lottie animations, personality JSON
+├── android/                 # Android platform files
+├── ios/                     # iOS platform files
+├── windows/                 # Windows platform files (custom window_layer channel)
+└── docs/                    # This documentation folder
 ```

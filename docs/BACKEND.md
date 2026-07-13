@@ -9,10 +9,14 @@
 | Uvicorn | 0.29 (ASGI server) |
 | Pydantic | v2.7 |
 | firebase-admin | 6.5 (Firestore + FCM + Auth) |
-| anthropic | 0.27 (Claude — primary LLM) |
-| openai | 1.30 (GPT-4o — fallback LLM) |
+| anthropic | ≥0.49 (Claude — primary LLM) |
+| openai | ≥1.55 (GPT-4o fallback LLM; also used as the OpenAI-compatible client for Mistral and Ollama) |
+| elevenlabs | ≥1.0 (primary TTS) |
 | APScheduler | 3.10 (background jobs) |
-| httpx | 0.27 (async HTTP) |
+| httpx | 0.27 (async HTTP — AssemblyAI, sports feeds, rates, news) |
+| rapidfuzz | ≥3.0 (evidence-to-bill fuzzy matching) |
+| google-auth-oauthlib / google-api-python-client | Gmail OAuth + read-only inbox sync |
+| playwright | ≥1.40 (browser automation for computer control) |
 | python-dotenv | 1.0 |
 
 ---
@@ -20,22 +24,34 @@
 ## Entry Point — `main.py`
 
 ```
-startup:
+startup (lifespan):
   init_firebase()          → loads service account credentials
-  start_scheduler()        → registers all APScheduler jobs
+  scheduler.start()        → APScheduler background jobs
 
-routers registered at /api/v1:
+routers registered at /api/v1  (21 total):
   /auth           auth.py
+  /income         income.py
   /bills          bills.py
   /savings        savings.py
   /investments    investments.py
-  /income         income.py
-  /allocation     allocation.py
-  /assistant      assistant.py
+  /allocation     allocation.py         (LLM-powered v3 — see ALLOCATION_ENGINE.md)
+  /assistant      assistant.py          (chat, proactive insight, Tier-2 opinion)
   /settings       settings_router.py
+  /trades         trading.py            (trading intelligence + trade log)
+  /rates          rates.py
+  /computer       computer.py           (Mode 0 computer control)
+  /transcribe     transcribe.py         (AssemblyAI STT)
+  /tts            tts.py                (ElevenLabs TTS)
+  /news           news.py
+  /insight        insight.py            (villain quote)
+  /spotify        spotify_auth.py
+  /health         health.py             (API status dots)
+  /evidence       evidence.py           (Evidence & Reconciliation)
+  /gmail          gmail_auth.py
+  /sports         sports.py             (F1 / NBA)
 
 health endpoints (no auth):
-  GET /           → {"app": "OpenDur API", "status": "running"}
+  GET /           → {"app": "OpenDur API", "version": "1.0.0", "status": "running", "docs": "/docs"}
   GET /health     → {"status": "healthy"}
   GET /docs       → Swagger UI (FastAPI auto-generated)
 ```
@@ -46,16 +62,33 @@ health endpoints (no auth):
 
 ### `core/config.py`
 
-All configuration is loaded from environment variables via Pydantic `Settings`:
+Configuration is loaded from `backend/.env` via a Pydantic `Settings` model (all fields have safe defaults so the server boots with zero configuration — features that need a missing key degrade gracefully instead of crashing):
 
 ```python
 class Settings(BaseSettings):
-    firebase_project_id: str
-    firebase_service_account_path: str = "./firebase-service-account.json"
-    anthropic_api_key: str = ""
+    firebase_project_id: str = "opendur-app"
+    firebase_service_account_key: str = "./serviceAccountKey.json"
+
     openai_api_key: str = ""
-    ai_model: str = "claude-sonnet-4-6"
-    secret_key: str = ""
+    anthropic_api_key: str = ""
+    elevenlabs_api_key: str = ""       # primary TTS
+    assemblyai_api_key: str = ""       # primary (and only) STT
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:7b"
+    ollama_api_key: str = ""
+    ollama_vision_model: str = "meta-llama/llama-4-scout-17b-16e-instruct"
+    ai_model: str = "gpt-4o"
+
+    mistral_api_key: str = ""          # Tier-2 opinion layer
+    mistral_model: str = "mistral-medium-latest"
+    enable_opinion_layer: bool = True
+
+    spotify_client_id: str = ""
+    spotify_client_secret: str = ""
+    gmail_client_id: str = ""
+    gmail_client_secret: str = ""
+
+    secret_key: str = "dev-secret-key"
     environment: str = "development"
     allowed_origins: str = "http://localhost:3000"
 ```
@@ -78,26 +111,13 @@ def get_firestore() -> Client:
     return firestore.client()
 ```
 
-Every protected endpoint declares both as `Depends()`:
-
-```python
-@router.post("/example")
-async def my_endpoint(
-    uid: str = Depends(get_current_uid),
-    db: Client = Depends(get_firestore),
-):
-    ...
-```
+Every protected endpoint declares both as `Depends()`.
 
 ---
 
 ## API Endpoints
 
-All endpoints (except `/health` and `/`) require:
-```
-Authorization: Bearer <Firebase ID token>
-Content-Type: application/json
-```
+All endpoints require `Authorization: Bearer <Firebase ID token>` **except**: `/health`, `/health/apis`, `/news/*`, `/sports/*`, `/rates`, `/spotify/auth`, `/spotify/callback`, `/gmail/auth`, `/gmail/callback`, and `/gmail/status`.
 
 ---
 
@@ -105,35 +125,11 @@ Content-Type: application/json
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/register` | Create user profile doc in Firestore after first sign-in. Creates system savings goals (Emergency Fund, General Savings). |
+| POST | `/auth/register` | Create user profile doc after first sign-in. Seeds system savings goals (Emergency Fund, General Savings). |
 | POST | `/auth/login` | Validate token, return user profile. Upserts profile if missing. |
-| GET | `/auth/me` | Return current user profile from `users/{uid}/profile`. |
+| GET | `/auth/me` | Return current user profile from `users/{uid}`. |
 | PUT | `/auth/me` | Update profile fields (name, currency, monthlyExpenses). |
-| POST | `/auth/fcm-token` | Save the device FCM token to `profile.fcmToken`. Called on app launch. |
-
-**Register request:**
-```json
-{ "name": "Calvin", "currency": "UGX" }
-```
-
-**Profile response:**
-```json
-{
-  "uid": "abc123",
-  "name": "Calvin",
-  "email": "calvin@example.com",
-  "currency": "UGX",
-  "monthlyExpenses": 0,
-  "allocationRules": {
-    "savingsPct": 20,
-    "investmentPct": 15,
-    "reserveBufferPct": 10,
-    "billWindowDays": 30,
-    "autoAllocate": false
-  },
-  "createdAt": "2025-01-15T09:00:00Z"
-}
-```
+| POST | `/auth/fcm-token` | Save the device FCM token to `profile.fcmToken`. |
 
 ---
 
@@ -143,34 +139,13 @@ Content-Type: application/json
 |--------|------|-------------|
 | GET | `/bills` | All bills, ordered by `nextDueDate` ascending |
 | GET | `/bills/upcoming?days=30` | Unpaid bills due within N days |
-| POST | `/bills` | Create a new bill |
-| PATCH | `/bills/{id}` | Update bill fields (partial update) |
-| DELETE | `/bills/{id}` | Permanently delete a bill |
-| POST | `/bills/{id}/pay` | Mark paid. If recurring, advances `nextDueDate` by frequency. Resets `allocatedAmount` to 0. |
-| POST | `/bills/{id}/unpay` | Undo payment. Sets `isPaid = false`. |
+| POST | `/bills` | Create a bill — also infers an initial `verificationState` and a `paymentMethodHint` |
+| PATCH | `/bills/{id}` | Partial update |
+| DELETE | `/bills/{id}` | Permanently delete |
+| POST | `/bills/{id}/pay` | Mark paid. Recurring bills advance `nextDueDate` by frequency. Recomputes `verificationState`. |
+| POST | `/bills/{id}/unpay` | Undo payment. Resets `verificationState` to `attested`. |
 | POST | `/bills/auto-pay` | Batch mark bills as paid (called by scheduler). |
 | GET | `/bills/underfunded-check` | Bills where `allocatedAmount < amount` and due within 7 days. |
-
-**Create bill request:**
-```json
-{
-  "name": "UMEME Electricity",
-  "amount": 85000,
-  "currency": "UGX",
-  "frequency": "monthly",
-  "nextDueDate": "2025-02-01T00:00:00Z",
-  "autoPay": false,
-  "reminderDaysBefore": 3,
-  "category": "utilities",
-  "notes": ""
-}
-```
-
-**Bill frequencies:**
-`daily` | `weekly` | `biweekly` | `monthly` | `quarterly` | `annual` | `once`
-
-**Bill categories:**
-`housing` | `utilities` | `transport` | `food` | `health` | `education` | `insurance` | `entertainment` | `subscriptions` | `other`
 
 **Firestore field mapping:**
 
@@ -180,28 +155,11 @@ Content-Type: application/json
 | `nextDueDate` | `next_due_date` | datetime |
 | `allocatedAmount` | `allocated_amount` | float |
 | `autoPay` | `auto_pay` | bool |
-| `reminderDaysBefore` | `reminder_days_before` | int |
-| `createdAt` | `created_at` | datetime |
-| `updatedAt` | `updated_at` | datetime |
+| `verificationState` | `verification_state` | `VerificationState` enum (default `attested`) |
+| `expectedCounterparties` | `expected_counterparties` | `list[str]` — SMS/email sender strings that count as evidence for this bill; grown automatically when a user confirms an ambiguous [Evidence](#evidence--reconciliation--apiv1evidence) match |
+| `createdAt` / `updatedAt` | `created_at` / `updated_at` | datetime |
 
-**Computed properties on the Python `Bill` model:**
-```python
-@property
-def remaining(self) -> float:
-    return max(0, self.amount - self.allocated_amount)
-
-@property
-def days_until_due(self) -> int:
-    return (self.next_due_date - datetime.utcnow()).days
-
-@property
-def is_fully_allocated(self) -> bool:
-    return self.allocated_amount >= self.amount
-
-@property
-def is_overdue(self) -> bool:
-    return not self.is_paid and self.next_due_date < datetime.utcnow()
-```
+See [Evidence & Reconciliation](#evidence--reconciliation--apiv1evidence) below for how `verificationState` gets set to `verified` automatically.
 
 ---
 
@@ -212,22 +170,8 @@ def is_overdue(self) -> bool:
 | GET | `/income` | List all income entries, newest first |
 | GET | `/income/summary` | Total income grouped by month |
 | POST | `/income` | Log a new income event |
-| PATCH | `/income/{id}` | Update income record (amount, source, date) |
+| PATCH | `/income/{id}` | Update income record |
 | DELETE | `/income/{id}` | Delete income record |
-
-**Create income request:**
-```json
-{
-  "source": "salary",
-  "amount": 2500000,
-  "currency": "UGX",
-  "date": "2025-01-31T09:00:00Z",
-  "isRecurring": true,
-  "frequency": "monthly"
-}
-```
-
-**Income sources:** `salary` | `freelance` | `business` | `rental` | `dividends` | `other`
 
 ---
 
@@ -239,32 +183,10 @@ def is_overdue(self) -> bool:
 | POST | `/savings` | Create a new user-defined goal |
 | PATCH | `/savings/{id}` | Update goal name, target, deadline, priority |
 | DELETE | `/savings/{id}` | Delete a user goal. System goals (`isSystem=true`) cannot be deleted. |
-| POST | `/savings/{id}/deposit` | Manually add funds to a goal (`currentAmount += amount`) |
-| POST | `/savings/{id}/withdraw` | Withdraw from goal (`currentAmount -= amount`, floor 0) |
+| POST | `/savings/{id}/deposit` | Manually add funds (`currentAmount += amount`) |
+| POST | `/savings/{id}/withdraw` | Withdraw (`currentAmount -= amount`, floor 0) |
 
-**Create savings goal request:**
-```json
-{
-  "name": "New Laptop",
-  "emoji": "💻",
-  "targetAmount": 2500000,
-  "currency": "UGX",
-  "deadline": "2025-06-30T00:00:00Z",
-  "priority": 3
-}
-```
-
-**System goals** (created on registration, cannot be deleted):
-- 🛡️ **Emergency Fund** — `isSystem: true`, `priority: 1`. Target = `monthlyExpenses × 3`.
-- 💼 **General Savings** — `isSystem: true`, `priority: 2`, `targetAmount: 0` (no cap).
-
-**Firestore field mapping:**
-
-| Firestore | Python | Type |
-|-----------|--------|------|
-| `targetAmount` | `target_amount` | float |
-| `currentAmount` | `current_amount` | float |
-| `isSystem` | `is_system` | bool |
+**System containers** (auto-created by `context_builder._ensure_system_savings_containers`, doc IDs are fixed): `emergency` (Emergency Fund, priority 1), `general` (General Savings, priority 2, no target — also the discrepancy-absorption container for the allocation engine).
 
 ---
 
@@ -273,194 +195,76 @@ def is_overdue(self) -> bool:
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/investments` | All investment assets |
-| GET | `/investments/summary` | Portfolio summary (total value, total capital, ROI%, by asset type) |
+| GET | `/investments/summary` | Portfolio summary (total value, capital, ROI%, by asset type) |
 | POST | `/investments` | Add a new investment asset |
 | PATCH | `/investments/{id}` | Update investment details |
 | DELETE | `/investments/{id}` | Remove investment (sets `isActive: false`) |
 | POST | `/investments/{id}/top-up` | Add capital to a toppable asset |
 
-**Create investment request:**
-```json
-{
-  "name": "Stanbic 91-Day T-Bill",
-  "assetType": "treasuryBills",
-  "institution": "Stanbic Bank",
-  "capitalInvested": 1000000,
-  "currentValue": 1000000,
-  "currency": "UGX",
-  "purchaseDate": "2025-01-15T00:00:00Z",
-  "maturityDate": "2025-04-15T00:00:00Z",
-  "targetAllocationPct": 30,
-  "notes": "91-day rollover"
-}
-```
-
-**Computed properties on `Investment` model:**
-```python
-@property
-def roi_pct(self) -> float:
-    if self.capital_invested == 0:
-        return 0.0
-    return ((self.current_value - self.capital_invested) / self.capital_invested) * 100
-
-@property
-def days_to_maturity(self) -> int | None:
-    if self.maturity_date is None:
-        return None
-    return (self.maturity_date - datetime.utcnow()).days
-```
-
-**Portfolio summary response:**
-```json
-{
-  "totalValue": 8400000,
-  "totalCapital": 7800000,
-  "totalRoiPct": 7.69,
-  "byAssetType": {
-    "treasuryBills": { "value": 4000000, "capital": 3800000, "roiPct": 5.26 },
-    "moneyMarketFund": { "value": 2800000, "capital": 2600000, "roiPct": 7.69 }
-  },
-  "assets": [...]
-}
-```
+**Asset groups** (`services/context_builder.py`): `lock_until_maturity` (`treasuryBonds`, `treasuryBills`), `toppable` (`fixedDeposit`, `unitTrust`, `mtnShares`, `airtelShares`, `moneyMarketFund`), `ongoing_cashflow` (`realEstate`, `agribusiness`).
 
 ---
 
 ### Allocation — `/api/v1/allocation`
 
+LLM-powered — Claude/GPT-4o decides the entire income split itself rather than executing a rules engine. Full detail (system prompt, decision schema, arithmetic auto-correction, Firestore write shape, self-imposed spending locks) is in **[ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md)**.
+
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/allocation/run` | Run allocation for a specific income event |
-| GET | `/allocation/history` | Past allocation results, newest first |
-| GET | `/allocation/{id}` | Single allocation result by ID |
-
-**Run allocation request:**
-```json
-{
-  "income_id": "inc_abc123",
-  "amount": 2500000,
-  "currency": "UGX",
-  "rules": {
-    "savings_pct": 20,
-    "investment_pct": 15,
-    "reserve_buffer_pct": 10,
-    "bill_window_days": 30
-  }
-}
-```
-
-**Internal flow:**
-```
-1. Validate income_id belongs to this uid and is not already allocated
-2. Load from Firestore:
-   - All unpaid bills (isPaid=false), Python-filtered by nextDueDate ≤ now+60d
-   - All savings goals (ordered by priority)
-   - All active investments (isActive=true)
-   - reserve_buffer document
-3. Build FinancialContext (context_builder.py)
-4. Call LLM for allocation decision (llm_allocation_service.py)
-5. Run AllocationEngine.allocate() (pure function)
-6. Write results back to Firestore:
-   - bills/{id}          allocatedAmount += allocation
-   - savings_goals/{id}  currentAmount += allocation
-   - investments/{id}    allocationBuffer = new_buffer
-   - reserve_buffer      amount = new_total
-   - income/{id}         isAllocated = true, allocationId = new_id
-   - allocations/{id}    full AllocationResult snapshot
-7. Return AllocationResult
-```
-
-**Allocation result response:**
-```json
-{
-  "id": "alloc_xyz",
-  "totalIncome": 2500000,
-  "currency": "UGX",
-  "billsAllocated": 850000,
-  "savingsAllocated": 330000,
-  "investmentsAllocated": 247500,
-  "reserveAdded": 107250,
-  "newReserveTotal": 357250,
-  "unallocated": 965250,
-  "status": "ok",
-  "warnings": [],
-  "aiMessage": "UGX 2,500,000 received. All current bills are funded. I've quietly set aside UGX 107,250 as your reserve buffer (total: UGX 357,250). UGX 330,000 → Savings, UGX 247,500 → Investments.",
-  "billsBreakdown": [
-    { "billId": "bill_1", "name": "Rent", "amountAdded": 700000, "newAllocated": 700000, "isFullyFunded": true }
-  ],
-  "savingsBreakdown": [
-    { "goalId": "goal_emergency", "name": "Emergency Fund", "amountAdded": 200000 }
-  ],
-  "investmentSuggestions": [
-    { "investmentId": "inv_1", "name": "T-Bill", "action": "add_to_buffer", "amount": 150000 }
-  ],
-  "engineVersion": "2.0",
-  "createdAt": "2025-01-31T09:15:00Z"
-}
-```
-
-**Allocation status codes:**
-
-| Status | Condition |
-|--------|-----------|
-| `underfunded` | Income couldn't cover all active bills |
-| `emergency_mode` | Emergency fund below 1-month expense threshold |
-| `all_bills_clear` | All bills fully funded, normal distribution applied |
-| `surplus` | All bills funded + unallocated > 30% of income |
-| `ok` | Normal split, no special conditions |
+| POST | `/allocation/run` | Run the LLM allocation decision for an income event |
+| GET | `/allocation/reserve` | Current `wallet/reserve` balance |
+| DELETE | `/allocation/reserve` | Manually zero the reserve buffer |
+| GET | `/allocation/history?limit=20` | Past allocation decisions, newest first |
+| POST | `/allocation/{id}/lock` | Self-imposed 7/14/30-day spending lock (`{"days": 7}`) |
+| POST | `/allocation/{id}/unlock-request` | Attempt to override a lock — escalating friction, only attempt 1 is `allowed` |
 
 ---
 
-### AI Assistant — `/api/v1/assistant`
+### Assistant — `/api/v1/assistant`
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/assistant/chat` | Send a message, get Dur's reply |
-| DELETE | `/assistant/history` | Clear all chat messages for this user |
+| POST | `/assistant/chat` | Send a message, get Dur's reply — can execute Firestore actions (see below) |
+| GET | `/assistant/proactive?screen=` | 1–2 sentence numbers-based insight for one screen |
+| POST | `/assistant/opinion` | Tier-2 Mistral Medium opinion, ≤41 words, TTS-ready |
+| DELETE | `/assistant/history` | Clear all `chat_messages` for this user |
 
 **Chat request:**
 ```json
 {
   "message": "How much can I safely save this month?",
-  "history": [
-    { "role": "user", "content": "Hi Dur" },
-    { "role": "assistant", "content": "Hi! How can I help you today?" }
-  ]
+  "history": [{ "role": "user", "content": "Hi Dur" }],
+  "financial_context": null
 }
 ```
+`financial_context` is an optional rich snapshot built client-side by Flutter; when present the backend skips its own Firestore reads and builds the system prompt straight from it (injecting live exchange rates from the backend cache if the client omitted them). When absent, the backend loads bills/goals/investments/last income from Firestore itself.
 
 **Chat response:**
 ```json
-{
-  "reply": "Based on your last income of UGX 2,500,000 and your 3 upcoming bills totalling UGX 850,000...",
-  "actions": []
-}
+{ "reply": "Based on your last income of UGX 2,500,000...", "actions": [] }
 ```
 
-**Actions** are returned when Dur detects a request to create a reminder or calendar event. The reply will contain an embedded JSON block:
-````
-```json
-{"action": "create_reminder", "title": "Pay UMEME", "date": "2025-02-01"}
-```
-````
-The backend parses this and returns:
-```json
-{
-  "actions": [
-    { "type": "create_reminder", "payload": { "title": "Pay UMEME", "date": "2025-02-01" } }
-  ]
-}
-```
+**Executable chat actions.** DUR's reply can embed a fenced JSON action block, which `_parse_actions()` extracts and the router executes synchronously against Firestore *before* responding:
 
-**Internal processing (see `services/dur_assistant.py`):**
-1. Load bills, savings goals, investments, latest income from Firestore
-2. `build_system_prompt()` — compute all financial metrics and inject into `DUR_SYSTEM_PROMPT` template
-3. `call_llm()` — send system prompt + message history to Claude (`claude-sonnet-4-6`), max 800 tokens
-4. `_parse_actions()` — regex scan for embedded JSON action blocks
-5. Persist user + assistant messages to `chat_messages/`
-6. Return `ChatResponse`
+| `type` | Effect |
+|--------|--------|
+| `create_bill` | Creates a bill (`isPaid: false`, `allocatedAmount: 0`) |
+| `update_bill` | Updates fields on a bill found by name (exact, then substring match) |
+| `delete_bill` | Deletes a bill found by name |
+| `fund_bill` | Increments `allocatedAmount`; sets `isPaid: true` once fully funded |
+| `create_income` | Logs an income entry |
+| `create_savings_goal` | Creates a new goal |
+| `deposit_to_savings` | Increments `currentAmount` on a goal found by name |
+| `create_investment` | Adds a new investment asset |
+| `allocate` | Runs the full LLM allocation pipeline (same as `POST /allocation/run`) and writes the batch — see [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md#chat-triggered-allocation) |
 
-**Context window:** Last 10 messages from `history` are sent to the LLM.
+Each executed action gets `payload["executed"] = True/False` (+ `error` on failure) so Flutter can render success/failure per action.
+
+**Decision detection.** After responding, a background task (`_persist_with_detection`) calls Claude Haiku (`claude-haiku-4-5-20251001`, 200 max tokens, 4 s timeout, keyword-heuristic fallback if no Anthropic key) to classify whether the reply represents a committed financial decision (`decision_made`, `decision_type`, `decision_summary`, `context_tags`). Both the user and assistant messages are then persisted to `chat_messages/` with this metadata attached — later fed back into every allocation prompt as `past_decisions` so DUR stays consistent across sessions.
+
+**Proactive insight** (`GET /assistant/proactive?screen=`): valid `screen` values are `dashboard`, `bills`, `savings`, `investments`, `income`, `chat`. Each loads a light, screen-specific Firestore snapshot (e.g. `bills` pulls the next 10 unpaid bills and overdue count) and asks Claude Haiku (120 max tokens, 5 s timeout) or `gpt-4o-mini` as fallback for a short insight. Returns a generic loading message on any failure — never a 500.
+
+**Tier-2 opinion** (`POST /assistant/opinion`) — see [root README § Tier-2 Personality](../README.md#tier-2-personality--opinion-engine) for the full design. Reads `assets/persona_beliefs.json` and `assets/response_styles.json` (cached with `@lru_cache`, restart to reload), builds a mood-conditioned system prompt, and calls Mistral Medium via an OpenAI-compatible client pointed at `https://api.mistral.ai/v1`. Always returns a valid `{"opinion": "..."}` — empty string on timeout, disabled toggle, or missing key, never an exception.
 
 ---
 
@@ -468,28 +272,177 @@ The backend parses this and returns:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/settings` | Get user preferences |
-| PUT | `/settings` | Update preferences |
+| GET | `/settings` | `{currency, allocationRules, totalNetWorth}` from `users/{uid}` |
+| PATCH | `/settings` | Update `currency` and/or `allocationRules` (only these two keys are writable) |
 
-**Settings request:**
+---
+
+### Trading — `/api/v1/trades`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/trades/stats` | Win/loss/streak summary |
+| POST | `/trades/intel` | DUR Trading Intelligence signal (Claude + `web_search_20250305`) — **registered before `/{trade_id}`** to avoid FastAPI matching `"intel"` as a trade ID |
+| GET | `/trades` | List trades |
+| POST | `/trades` | Log a trade |
+| POST | `/trades/analyze-csv` | Bulk import/analyse trades from a CSV upload |
+| PATCH | `/trades/{trade_id}` | Update a trade (e.g. record exit/outcome) |
+| DELETE | `/trades/{trade_id}` | Delete a trade |
+
+`call_trading_llm()` — see [root README § DUR Trading Intelligence](../README.md#dur-trading-intelligence-post-tradesintel).
+
+---
+
+### Rates — `/api/v1/rates`
+
+`GET /rates` — live USD/EUR/JPY → UGX rates. Primary source DFCU bank rates (`services/dfcu_rates_service.py`), falls back to `open.er-api.com`. No auth required.
+
+---
+
+### News — `/api/v1/news`
+
+`GET /news/headlines?limit=12` — 12 headlines across 7 categories, 15-minute in-process cache. See [root README § News Backend](../README.md) and [ARCHITECTURE.md](ARCHITECTURE.md#news-image-pipeline) for the image-resolution pipeline. No auth required.
+
+---
+
+### Insight — `/api/v1/insight`
+
+`GET /insight/villain-quote` — daily villain/antihero quote. Ollama-generated once per day and cached in-process; falls back to a hardcoded 30-quote rotation keyed to day-of-year if Ollama is unavailable. No auth required.
+
+---
+
+### Spotify — `/api/v1/spotify`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/spotify/auth` | Dual-role: starts the OAuth flow, or (with `?code=`) completes it and saves `backend/.spotify_token.json` |
+| GET | `/spotify/status` | `{"authorized": true/false}` |
+
+See [root README § Spotify Integration](../README.md#spotify-integration).
+
+---
+
+### Computer — `/api/v1/computer`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/computer/chat` | Mode 0 computer-control chat — see [root README § DUR AI Assistant (Computer Control)](../README.md#dur-ai-assistant-computer-control) |
+| GET | `/computer/info` | CPU / RAM / disk / uptime |
+
+`call_mode0_llm()` in `services/mode0_assistant.py` races Claude (30 tools, 12 iterations) against Ollama (16 slim tools, 4 iterations), each under a 25 s `asyncio.wait_for` — first complete loop wins.
+
+---
+
+### Transcribe — `/api/v1/transcribe` (AssemblyAI STT)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/transcribe/audio` | WAV upload → transcript via AssemblyAI. Returns `{"text": "", "engine": "assemblyai"}` (not an error) when the key is missing, blocked, or the transcript is filler noise. |
+| GET | `/transcribe/quota` | Shared monthly STT/TTS quota status |
+
+**AssemblyAI is the app's sole STT provider** — there is no local Whisper/Gemini fallback (both `services/whisper_service.py` and `services/google_ai_service.py` have been removed from the codebase). `services/assemblyai_service.py` uploads raw bytes (`POST /v2/upload`), requests a transcript (`POST /v2/transcript`), and polls `GET /v2/transcript/{id}` every 0.4 s up to a 30 s timeout. A backstop regex (`_FILLER_RE`) filters pure filler transcripts (`um`, `uh`, `hmm`, `ah`, `oh`, `er`, with repetition) server-side so they don't consume a quota unit — the Flutter client owns the primary word-count judgment via `voice_service.dart::_isMeaningfulTranscript`. A 401/quota/insufficient error calls `quota_service.mark_assemblyai_exhausted()`, which blocks further attempts (and turns the `/health/apis` dot yellow) until the backend restarts.
+
+---
+
+### TTS — `/api/v1/tts` (ElevenLabs)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/tts/speak` | `{text, mood_band}` → cloud audio or a local-fallback signal |
+| GET | `/tts/quota` | Shared monthly STT/TTS quota status |
+
+**Priority chain:** ElevenLabs ("jessica" voice, MP3) → local `flutter_tts` on the client. Response shape:
+
 ```json
-{
-  "currency": "UGX",
-  "monthlyExpenses": 800000,
-  "allocationRules": {
-    "savingsPct": 25,
-    "investmentPct": 20,
-    "reserveBufferPct": 10,
-    "billWindowDays": 30,
-    "autoAllocate": true
-  },
-  "notifications": {
-    "billReminders": true,
-    "reminderDaysBefore": 3,
-    "allocationSummary": true
-  }
-}
+{ "use_local": false, "audio_base64": "...", "audio_format": "mp3", "engine": "elevenlabs", "mood_band": "neutral" }
 ```
+or, on ElevenLabs failure/quota:
+```json
+{ "use_local": true, "engine": "local", "mood_band": "neutral" }
+```
+A quota/limit error calls `quota_service.mark_elevenlabs_exhausted()`, same runtime-block pattern as STT.
+
+**Shared quota tracker** (`services/quota_service.py`): 300 units/month (1 unit = 1 STT call), persisted to `backend/quota_state.json`, auto-resets on the 1st of each month. `level()` reports `generous` (>200 remaining) → `moderate` (>100) → `strict` (>20) → `critical`.
+
+---
+
+### Gmail — `/api/v1/gmail`
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/gmail/auth` | Redirect to Google's OAuth consent screen (`gmail.readonly` scope only) |
+| GET | `/gmail/callback` | Handle the redirect, save tokens to `backend/.gmail_token.json` |
+| GET | `/gmail/status` | `{"authorized": true/false}` |
+
+Mirrors `spotify_auth.py`'s pattern exactly. See [root README § Gmail Integration](../README.md#gmail-integration). Feeds the [Evidence & Reconciliation](#evidence--reconciliation--apiv1evidence) layer's `sync_gmail()` call.
+
+---
+
+### Evidence & Reconciliation — `/api/v1/evidence`
+
+DUR verifies bill payments against real transaction evidence instead of trusting a "mark as paid" checkbox. Full design in [root README § Evidence & Reconciliation Layer](../README.md#evidence--reconciliation-layer).
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/evidence/ingest` | `{body, account_hint?}` — parse a forwarded SMS transaction, normalise, and attempt to match it to an open bill |
+| POST | `/evidence/sync/email` | Incremental Gmail sync for Netflix/Spotify receipts |
+| GET | `/evidence/events?event_status=&bill_id=` | List evidence events (single-field Firestore query on `status`; `bill_id` filtered in Python) |
+| POST | `/evidence/events/{id}/resolve` | `{action: "confirm_match"\|"reject"\|"ignore", bill_id?}` — manual resolution for ambiguous matches |
+| GET | `/evidence/balances` | Latest known balance per `accountHint`, derived from the 200 most recent events |
+| GET | `/evidence/reconciliation` | Verification-state counts across bills + ambiguous/unmatched event counts + balances |
+
+**Pipeline** (`services/evidence/`):
+
+```
+sms_parser.py / email_channel.py   → raw parsed transaction(s)
+normaliser.py                       → EvidenceEvent, upserted by dedupe_hash (idempotent)
+matcher.py                          → rapidfuzz score against the user's open bills
+  score ≥ AUTO_MATCH_THRESHOLD  → matching_actions.apply_match()   → bill verificationState = "verified"
+  score ≥ AMBIGUOUS_THRESHOLD   → matching_actions.mark_ambiguous() → surfaced for manual resolution
+  below both                     → status stays "unmatched"
+```
+
+`EvidenceEvent.make_dedupe_hash()` (`models/evidence_event.py`) hashes `uid | amount_cents | occurred_at⌊minute⌋ | reference | counterparty` with SHA-256 — the **document ID is this hash**, so the same transaction arriving via both SMS and Gmail within the same minute collapses into one Firestore document without a read-before-write.
+
+**`confirm_match` on `/resolve`** also appends the event's counterparty string to the bill's `expectedCounterparties` array — a training signal that improves future auto-matching for that bill.
+
+**`EvidenceStatus`**: `unmatched | matched | ambiguous | ignored`.
+**`VerificationState`** (on the bill): `attested | evidence_pending | verified | drift_flagged | not_applicable`.
+
+---
+
+### Sports — `/api/v1/sports`
+
+Public data, no auth, same caching pattern as `/news`.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/sports/f1/standings?limit=6` | Driver standings via the Jolpi.ca Ergast mirror (tries current season, then 2025, then 2024). 1 h cache; serves stale cache rather than empty on a network failure. |
+| GET | `/sports/nba/playoffs` | Current playoff series records, derived from the ESPN scoreboard API (`seasontype=3`, walked back up to 7 days to bridge off-days). 15 min cache. |
+| GET | `/sports/nba/standings?limit=3` | Regular-season conference standings via the ESPN standings API. 30 min cache. |
+| GET | `/sports/nba/data` | Auto-detects: returns playoffs if any series is active, otherwise regular-season standings. `{"mode": "playoffs"\|"standings", ...}` |
+
+NBA.com's own CDN returns 403 to non-browser requests, hence the ESPN scoreboard workaround for playoff series (documented in-line in `sports.py` from the original debugging session).
+
+---
+
+### API Health — `/api/v1/health`
+
+`GET /health/apis` — no auth, returns green/yellow/red for 8 services in a fixed display order (`claude, assemblyai, mistral, openai, elevenlabs, ollama, firebase, spotify`):
+
+- **red** — key/credential missing entirely
+- **yellow** — key present but currently blocked (a runtime credit/quota error was observed, or for Spotify: client ID configured but OAuth not completed)
+- **green** — key present, no known issue
+
+Backed by two in-memory (never persisted) trackers:
+- `services/api_credit_tracker.py` — `mark_no_credits(api)` / `mark_success(api)` / `get_override(api)`, driven by `_is_credit_error()` heuristics on Claude/OpenAI exception messages (checks for phrases like `"credit balance"`, `"insufficient_quota"`)
+- `services/quota_service.py` — the same block-flag pattern for AssemblyAI and ElevenLabs (`_assemblyai_blocked`, `_elevenlabs_blocked`)
+
+Both reset automatically on backend restart — intentional, since credits may be topped up between restarts and a stale red/yellow dot would be worse than a brief re-check.
+
+Ollama is checked differently depending on `OLLAMA_BASE_URL`: a `localhost`/`127.0.0.1` URL gets pinged directly (2 s timeout); a remote URL (e.g. Groq) is judged purely on whether `OLLAMA_API_KEY` is set. Firebase is checked via `firebase_admin.get_app()` succeeding without raising.
+
+See [root README § API Health Monitor](../README.md#api-health-monitor) for the Flutter-side `ApiStatusWidget`.
 
 ---
 
@@ -497,85 +450,67 @@ The backend parses this and returns:
 
 ### `services/context_builder.py`
 
-Builds a `FinancialContext` object by reading all Firestore collections for a given `uid`. Used by the allocation service and (separately) the assistant service.
-
-```python
-FinancialContext(
-    uid: str,
-    bills: list[Bill],              # unpaid, due within bill_window_days
-    savings_goals: list[SavingsGoal],
-    investments: list[Investment],   # isActive=true only
-    reserve_current: float,
-    last_income_amount: float,
-    last_income_date: str,
-    monthly_expenses: float,
-    allocation_rules: AllocationRules,
-)
-```
+Builds the `FinancialContext` sent to the LLM allocation service. See [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md#step-1--build-the-financial-context) for the full field list.
 
 ### `services/llm_allocation_service.py`
 
-Calls the configured LLM to generate a structured `AllocationDecision`.
-
-```python
-async def get_allocation_decision(
-    context: FinancialContext,
-) -> AllocationDecision:
-    # 1. Build a detailed financial snapshot prompt
-    # 2. Call Claude claude-sonnet-4-6 (primary)
-    # 3. Parse the JSON decision from the response
-    # 4. Fall back to GPT-4o if Claude fails
-    # 5. Fall back to rule-based defaults if both fail
-```
+Calls Claude (primary) or GPT-4o (fallback) to produce the full `AllocationDecision` JSON. See [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md).
 
 ### `services/dur_assistant.py`
 
-Orchestrates the AI chat pipeline.
+Orchestrates chat, computer-control, and trading LLM calls:
 
-```python
-def build_system_prompt(bills, savings_goals, investments, ...) -> str:
-    # Computes: bills_balance, savings_pct, investment_total, net_worth
-    # Formats: upcoming bills list, overdue bills, maturing investments
-    # Injects all values into DUR_SYSTEM_PROMPT template
-    # Prints detailed emoji debug logs at each step
+- `build_system_prompt(...)` — computes financial metrics and injects them into `DUR_SYSTEM_PROMPT`
+- `call_llm(system_prompt, messages)` — parallel Claude/OpenAI/Ollama race with an optional judge pass (`ENABLE_JUDGE`, `JUDGE_MIN_CANDIDATES`) — see [root README § LLM Provider System](../README.md#llm-provider-system)
+- `call_trading_llm(system, messages)` — Claude-only, `web_search_20250305` tool, max 6 iterations
+- `_parse_actions(text)` — regex-extracts fenced JSON action blocks from a reply
 
-async def call_llm(system_prompt, messages) -> tuple[str, list[dict]]:
-    # Tries Anthropic → OpenAI → offline fallback
-    # Logs: model used, latency (ms), token counts, reply preview
+### `services/mode0_assistant.py`
 
-def _parse_actions(text) -> list[dict]:
-    # Regex: r"```(?:json)?\s*(\{.*?\})\s*```"
-    # Extracts dicts with "action" key
-    # Logs: match count, parse result per match
-```
+`call_mode0_llm()` — Claude (30 tools, 12 iterations) vs. Ollama (16 slim tools via `_OLLAMA_CORE_TOOLS`, 4 iterations), each under a 25 s `asyncio.wait_for`, first to finish wins.
 
 ### `services/allocation_engine.py`
 
-Pure 8-step allocation function. See [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md) for the full algorithm.
+The original deterministic 8-step rules engine. **No longer called by any router** — superseded by the LLM-powered `llm_allocation_service.py`. See [ALLOCATION_ENGINE.md § Why the Deterministic Engine Was Replaced](ALLOCATION_ENGINE.md#why-the-deterministic-engine-was-replaced).
 
 ### `services/notification_service.py`
 
 ```python
-async def send_bill_reminder(uid, db, bill_name, amount, days_until_due):
-    # Fetch fcmToken from users/{uid}/profile
-    # Build FCM message: "Your bill '{bill_name}' of UGX {amount} is due in {days} days"
-    # firebase_admin.messaging.send()
-
-async def send_underfunded_alert(uid, db, bill_name, amount, days_until_due):
-    # Same pattern, different message body
+async def send_bill_reminder(uid, db, bill_name, amount, days_until_due): ...
+async def send_underfunded_alert(uid, db, bill_name, amount, days_until_due): ...
+async def send_allocation_summary(uid, db, total_income, bills_allocated, ...): ...
 ```
+Reads `fcmToken` from `users/{uid}`, sends via `firebase_admin.messaging`.
 
 ### `services/scheduler.py`
 
 ```python
-scheduler = BackgroundScheduler()
-
-# Registered jobs:
 scheduler.add_job(daily_bill_reminders,  "cron", hour=8)
 scheduler.add_job(auto_pay_bills,        "cron", hour=6)
 scheduler.add_job(underfunded_check,     "cron", hour=9)
 scheduler.add_job(sync_use_prices,       "cron", day_of_week="sun", hour=2)
 ```
+
+### `services/evidence/`
+
+`sms_parser.py`, `email_channel.py`, `normaliser.py`, `matcher.py`, `matching_actions.py` — see [Evidence & Reconciliation](#evidence--reconciliation--apiv1evidence) above.
+
+### Other services
+
+| File | Purpose |
+|------|---------|
+| `services/assemblyai_service.py` | STT (upload → transcript → poll) |
+| `services/elevenlabs_service.py` | TTS synthesis |
+| `services/quota_service.py` | Monthly STT/TTS budget + runtime block flags |
+| `services/api_credit_tracker.py` | Runtime billing/quota override tracking for `/health/apis` |
+| `services/ollama_service.py` | Ollama/OpenAI-compatible chat client + availability check |
+| `services/spotify_api_service.py` | Spotify Web API search/playback + OAuth token refresh |
+| `services/computer_service.py` | `launch_app`, `get_system_info`, screen capture, mouse/keyboard, window management |
+| `services/browser_service.py` | Playwright browser automation tools |
+| `services/bank_sync.py` | Bank statement / CSV ingestion helpers |
+| `services/dfcu_rates_service.py` | DFCU bank exchange-rate scraping |
+| `services/use_price_service.py` | Uganda Securities Exchange share-price sync |
+| `services/fast_path_service.py` | No-LLM command shortcuts (Spotify, volume, brightness, reminders) |
 
 ---
 
@@ -585,109 +520,30 @@ scheduler.add_job(sync_use_prices,       "cron", day_of_week="sun", hour=2)
 
 ```python
 class Bill:
-    id: str
-    name: str
-    amount: float
-    currency: str
-    frequency: str
-    next_due_date: datetime
-    is_paid: bool
-    auto_pay: bool
-    allocated_amount: float
-    reminder_days_before: int
-    category: str
-    notes: str
-    created_at: datetime
-    updated_at: datetime
+    id, name, amount, currency, frequency, next_due_date, is_paid, auto_pay,
+    allocated_amount, reminder_days_before, category, notes,
+    verification_state: VerificationState = VerificationState.attested,
+    expected_counterparties: list[str],
+    created_at, updated_at
 
     # Computed
-    remaining: float
-    days_until_due: int
-    is_fully_allocated: bool
-    is_overdue: bool
+    remaining, days_until_due, is_fully_allocated, is_overdue
 
     @classmethod
     def from_firestore(cls, doc_id, data) -> "Bill": ...
 ```
 
-### `models/savings.py`
+### `models/savings.py` / `models/investment.py`
 
-```python
-class SavingsGoal:
-    id: str
-    name: str
-    emoji: str
-    target_amount: float      # 0 = no cap (General Savings)
-    current_amount: float
-    deadline: datetime | None
-    is_system: bool
-    priority: int
-    created_at: datetime
+Unchanged shape from the original design — see field tables in the Savings/Investments endpoint sections above.
 
-    # Computed
-    remaining_to_target: float
-    progress_pct: float
-    is_completed: bool
+### `models/evidence_event.py`
 
-    @classmethod
-    def from_firestore(cls, doc_id, data) -> "SavingsGoal": ...
-```
-
-### `models/investment.py`
-
-```python
-class Investment:
-    id: str
-    name: str
-    asset_type: AssetType     # Enum
-    institution: str
-    capital_invested: float
-    current_value: float
-    allocation_buffer: float
-    target_allocation_pct: float
-    currency: str
-    purchase_date: datetime
-    maturity_date: datetime | None
-    notes: str
-    is_active: bool
-
-    # Computed
-    roi_pct: float
-    days_to_maturity: int | None
-    is_lock_type: bool        # True for treasuryBills, treasuryBonds
-
-    @classmethod
-    def from_firestore(cls, doc_id, data) -> "Investment": ...
-```
+`EvidenceChannel` (`email | sms_auto | sms_forward | statement`), `EvidenceDirection` (`debit | credit`), `EvidenceStatus`, `VerificationState`, and the `EvidenceEvent` Pydantic model with `make_dedupe_hash()` / `from_firestore()` / `to_firestore()`. See [Evidence & Reconciliation](#evidence--reconciliation--apiv1evidence).
 
 ### `models/allocation_decision.py`
 
-The structured output schema that the LLM must produce:
-
-```python
-class BillAllocationDecision(BaseModel):
-    bill_id: str
-    amount: float
-    reasoning: str
-
-class SavingsAllocationDecision(BaseModel):
-    goal_id: str
-    amount: float
-
-class InvestmentSuggestionDecision(BaseModel):
-    investment_id: str
-    action: Literal["top_up", "add_to_buffer"]
-    amount: float
-
-class AllocationDecision(BaseModel):
-    bills: list[BillAllocationDecision]
-    savings: list[SavingsAllocationDecision]
-    investments: list[InvestmentSuggestionDecision]
-    reserve_addition: float
-    status: str
-    ai_message: str
-    warnings: list[str]
-```
+`AllocationDecision`, `BillAllocationDecision`, `SavingsAllocationDecision`, `InvestmentSuggestionDecision`, and `ALLOCATION_SYSTEM_PROMPT`. Full detail in [ALLOCATION_ENGINE.md](ALLOCATION_ENGINE.md).
 
 ---
 
@@ -701,27 +557,29 @@ All errors follow FastAPI's default JSON format:
 
 | HTTP Code | When |
 |-----------|------|
-| 400 | Bad request — missing fields, invalid values |
+| 400 | Bad request — missing fields, invalid values, income already allocated |
 | 401 | Missing or invalid Firebase ID token |
 | 403 | Resource belongs to a different user |
 | 404 | Document not found in Firestore |
-| 409 | Conflict — e.g. income already allocated |
-| 500 | Unhandled server error (check logs) |
+| 422 | Unparseable request body (e.g. SMS text with no transaction, unknown resolve action) |
+| 500 | Unhandled server error — check console logs (heavily emoji-tagged, see [DEPLOYMENT.md](DEPLOYMENT.md#monitoring--logs)) |
 
 ---
 
 ## Environment Variables
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `FIREBASE_SERVICE_ACCOUNT_PATH` | Yes | — | Path to service account JSON |
-| `ANTHROPIC_API_KEY` | Yes* | `""` | Claude API key (primary LLM) |
-| `OPENAI_API_KEY` | Yes* | `""` | OpenAI key (fallback LLM) |
-| `ALLOWED_ORIGINS` | Yes | — | Comma-separated CORS origins |
-| `ENVIRONMENT` | No | `development` | `development` or `production` |
-| `SECRET_KEY` | No | — | App secret (JWT signing if needed) |
+See the [root README § Environment Variables](../README.md#environment-variables) for the full `.env` template. Summary of what gates which feature:
 
-*At least one LLM key is required for allocation and assistant features.
+| Variable | Required for | Behaviour when absent |
+|----------|---------------|------------------------|
+| `FIREBASE_SERVICE_ACCOUNT_KEY` | Everything | Backend fails to start |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Assistant, allocation, trading intel | At least one required; features 500 if both missing |
+| `ASSEMBLYAI_API_KEY` | Voice input | `/transcribe/audio` returns empty text, no error |
+| `ELEVENLABS_API_KEY` | Cloud TTS voice | Falls back to local `flutter_tts` |
+| `MISTRAL_API_KEY` | Tier-2 opinion layer | `/assistant/opinion` returns `{"opinion": ""}` |
+| `SPOTIFY_CLIENT_ID/SECRET` | Spotify Web API playback | Falls back to GUI automation via `vision_click` |
+| `GMAIL_CLIENT_ID/SECRET` | Evidence email sync | `/gmail/auth` returns a 503 explainer page |
+| `OLLAMA_BASE_URL` / `OLLAMA_API_KEY` | Third LLM race candidate, computer-control fallback | That race candidate is simply absent — Claude/OpenAI still race |
 
 ---
 
@@ -734,8 +592,9 @@ python -m venv .venv
 # source .venv/bin/activate       # macOS / Linux
 
 pip install -r requirements.txt
+playwright install chromium
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs)  
+Swagger UI: [http://localhost:8000/docs](http://localhost:8000/docs)
 ReDoc: [http://localhost:8000/redoc](http://localhost:8000/redoc)

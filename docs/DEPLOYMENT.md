@@ -23,15 +23,22 @@ Railway auto-detects `requirements.txt` and runs Uvicorn.
 5. Set environment variables in the Railway dashboard:
 
 ```
-FIREBASE_SERVICE_ACCOUNT_PATH=/app/firebase-service-account.json
+FIREBASE_SERVICE_ACCOUNT_KEY=/app/serviceAccountKey.json
 ANTHROPIC_API_KEY=sk-ant-api03-...
 OPENAI_API_KEY=sk-...
+ASSEMBLYAI_API_KEY=...          # optional — voice input
+ELEVENLABS_API_KEY=sk_...       # optional — cloud TTS voice
+MISTRAL_API_KEY=...             # optional — Tier-2 opinion layer
+SPOTIFY_CLIENT_ID=...           # optional — Spotify Web API playback
+SPOTIFY_CLIENT_SECRET=...
+GMAIL_CLIENT_ID=...             # optional — Evidence & Reconciliation email sync
+GMAIL_CLIENT_SECRET=...
 ALLOWED_ORIGINS=https://yourapp.com
 ENVIRONMENT=production
 ```
 
 6. Add the Firebase service account:
-   - Either: upload `firebase-service-account.json` as a file mount at `/app/firebase-service-account.json`
+   - Either: upload `serviceAccountKey.json` as a file mount at `/app/serviceAccountKey.json`
    - Or: base64-encode the JSON, store as `FIREBASE_SA_B64` env var, and decode it in `core/firebase_admin.py` on startup
 
 7. Railway generates a public URL (e.g. `https://opendur-backend.up.railway.app`). Use this as your production API base URL.
@@ -62,7 +69,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Service account is mounted at runtime via Cloud Run secret
-ENV FIREBASE_SERVICE_ACCOUNT_PATH=/secrets/firebase-sa
+ENV FIREBASE_SERVICE_ACCOUNT_KEY=/secrets/firebase-sa
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
 ```
@@ -71,7 +78,7 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
 
 ```bash
 gcloud secrets create firebase-sa \
-  --data-file=./firebase-service-account.json \
+  --data-file=./serviceAccountKey.json \
   --project=YOUR_GCP_PROJECT_ID
 ```
 
@@ -125,14 +132,14 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Upload `firebase-service-account.json`:
+Upload `serviceAccountKey.json`:
 ```bash
-scp firebase-service-account.json user@your-server:/opt/opendur/backend/
+scp serviceAccountKey.json user@your-server:/opt/opendur/backend/
 ```
 
 Create `/opt/opendur/backend/.env`:
 ```env
-FIREBASE_SERVICE_ACCOUNT_PATH=/opt/opendur/backend/firebase-service-account.json
+FIREBASE_SERVICE_ACCOUNT_KEY=/opt/opendur/backend/serviceAccountKey.json
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 ALLOWED_ORIGINS=https://api.yourapp.com
@@ -392,7 +399,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Write Firebase service account
-        run: echo '${{ secrets.FIREBASE_SA_JSON }}' > backend/firebase-service-account.json
+        run: echo '${{ secrets.FIREBASE_SA_JSON }}' > backend/serviceAccountKey.json
 
       - name: Deploy to Railway
         run: railway up
@@ -401,7 +408,7 @@ jobs:
 ```
 
 Store secrets in GitHub → Settings → Secrets and variables → Actions:
-- `FIREBASE_SA_JSON` — contents of `firebase-service-account.json`
+- `FIREBASE_SA_JSON` — contents of `serviceAccountKey.json`
 - `RAILWAY_TOKEN` — your Railway API token
 - `ANTHROPIC_API_KEY`
 - `OPENAI_API_KEY`
@@ -431,7 +438,7 @@ Store secrets in GitHub → Settings → Secrets and variables → Actions:
 
 ### Security
 - [ ] `ALLOWED_ORIGINS` in backend `.env` is restricted to your app's domain only
-- [ ] `firebase-service-account.json` is **not** committed to git
+- [ ] `serviceAccountKey.json` is **not** committed to git
 - [ ] `key.properties` and `.jks` keystore are **not** committed to git
 - [ ] Backend `.env` file is **not** committed to git
 - [ ] HTTPS enforced on all backend endpoints (no HTTP in production)
@@ -442,14 +449,20 @@ Store secrets in GitHub → Settings → Secrets and variables → Actions:
 
 | Variable | Backend | Description |
 |----------|---------|-------------|
-| `FIREBASE_SERVICE_ACCOUNT_PATH` | Required | Path to service account JSON |
-| `ANTHROPIC_API_KEY` | Required* | Anthropic Claude key |
-| `OPENAI_API_KEY` | Required* | OpenAI GPT key |
+| `FIREBASE_SERVICE_ACCOUNT_KEY` | Required | Path to service account JSON |
+| `ANTHROPIC_API_KEY` | Required* | Anthropic Claude key (primary LLM) |
+| `OPENAI_API_KEY` | Required* | OpenAI GPT-4o key (fallback LLM) |
 | `ALLOWED_ORIGINS` | Required | CORS origins (comma-separated) |
 | `ENVIRONMENT` | Optional | `development` or `production` |
 | `SECRET_KEY` | Optional | App signing secret |
+| `ASSEMBLYAI_API_KEY` | Optional | STT — voice input disabled (not erroring) without it |
+| `ELEVENLABS_API_KEY` | Optional | Cloud TTS — falls back to local `flutter_tts` without it |
+| `MISTRAL_API_KEY` / `ENABLE_OPINION_LAYER` | Optional | Tier-2 opinion layer |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Optional | Third LLM race candidate (local or cloud OpenAI-compatible endpoint) |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional | Spotify Web API playback |
+| `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` | Optional | Evidence & Reconciliation email receipt sync |
 
-*At least one LLM key required.
+*At least one LLM key required for the assistant, allocation, and trading-intelligence features.
 
 | Variable | Flutter | Description |
 |----------|---------|-------------|
