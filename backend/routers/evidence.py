@@ -11,25 +11,14 @@ from pydantic import BaseModel
 
 from core.dependencies import get_current_uid, get_firestore
 from models.evidence_event import EvidenceEvent, EvidenceStatus, VerificationState
-from services.evidence.matcher import (
-    AUTO_MATCH_THRESHOLD,
-    AMBIGUOUS_THRESHOLD,
-    match_event,
-)
-from services.evidence.matching_actions import apply_match, mark_ambiguous
-from services.evidence.normaliser import normalise_and_store
-from services.evidence.sms_parser import parse_sms
+from services.evidence.matcher import AUTO_MATCH_THRESHOLD, match_event
+from services.evidence.matching_actions import apply_match
 from services.evidence.email_channel import sync_gmail
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 
 
 # ── Request / Response schemas ────────────────────────────────────────────────
-
-class SmsIngestRequest(BaseModel):
-    body: str
-    account_hint: Optional[str] = None
-
 
 class EvidenceEventResponse(BaseModel):
     dedupe_hash: str
@@ -95,39 +84,6 @@ def _event_to_response(event: EvidenceEvent) -> EvidenceEventResponse:
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
-
-@router.post("/ingest", response_model=list[EvidenceEventResponse])
-async def ingest_sms(
-    payload: SmsIngestRequest,
-    uid: str = Depends(get_current_uid),
-    db=Depends(get_firestore),
-):
-    """Forward an SMS body for parsing and matching."""
-    parsed = parse_sms(payload.body, uid, account_hint=payload.account_hint)
-    if not parsed:
-        raise HTTPException(status_code=422, detail="SMS body not parseable as a transaction")
-
-    results = []
-    for raw in parsed:
-        event, created = normalise_and_store(raw, db, uid)
-
-        if created:
-            bill_id, score = match_event(event, db, uid)
-            if score >= AUTO_MATCH_THRESHOLD and bill_id:
-                apply_match(db, uid, event, bill_id, score)
-                event.status = EvidenceStatus.matched
-                event.matched_bill_id = bill_id
-                event.match_score = score
-            elif score >= AMBIGUOUS_THRESHOLD and bill_id:
-                mark_ambiguous(db, uid, event)
-                event.status = EvidenceStatus.ambiguous
-                event.matched_bill_id = bill_id
-                event.match_score = score
-
-        results.append(_event_to_response(event))
-
-    return results
-
 
 @router.post("/sync/email", response_model=dict)
 async def sync_email(

@@ -7,6 +7,7 @@ import 'package:opendur/core/constants/app_colors.dart';
 import 'package:opendur/core/providers/app_mode_provider.dart';
 import 'package:opendur/core/services/background_sensor_service.dart';
 import 'package:opendur/core/services/computer_control_service.dart';
+import 'package:opendur/core/services/foreign_window_watcher.dart';
 import 'package:opendur/core/services/mistral_opinion_service.dart';
 import 'package:opendur/core/services/mode0_personality_service.dart';
 import 'package:opendur/core/services/tier1_confirmation_service.dart';
@@ -56,6 +57,16 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   bool _isIdle = false;
   Timer? _idleTimer;
 
+  // Clicking anything in the idle island (Spotify buttons, mic toggle) gives
+  // our own win32 window OS focus, which ForeignWindowWatcher's next poll
+  // reads as "the foreign maximized window went away" and would otherwise
+  // wake the sidebar. This flag makes that specific wake path ignore polls
+  // for a moment after a mini-player interaction, without touching the
+  // watcher itself — real foreign-window switches outside that window still
+  // wake normally.
+  bool _suppressForeignWake = false;
+  Timer? _suppressForeignWakeTimer;
+
   @override
   void initState() {
     super.initState();
@@ -91,6 +102,11 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     BackgroundSensorService.instance.start();
     Mode0PersonalityService.instance.start(); // fire-and-forget async
 
+    ForeignWindowWatcher.instance.start();
+    ForeignWindowWatcher.instance.isForeignMaximized.addListener(
+      _onForeignMaximizedChanged,
+    );
+
     _resetIdleTimer(); // start the 5-minute idle countdown
 
     // Listen for finance panel open/close voice commands.
@@ -107,10 +123,15 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
   @override
   void dispose() {
     _idleTimer?.cancel();
+    _suppressForeignWakeTimer?.cancel();
     _financeSub?.cancel();
     _financeCtrl.dispose();
     Mode0PersonalityService.instance.stop();
     BackgroundSensorService.instance.stop();
+    ForeignWindowWatcher.instance.isForeignMaximized.removeListener(
+      _onForeignMaximizedChanged,
+    );
+    ForeignWindowWatcher.instance.stop();
     super.dispose();
   }
 
@@ -146,6 +167,37 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
         // Set window to island size at top center with native appearance
         WindowManagerHelper.setIdleMode();
       }
+    });
+  }
+
+  // ── Foreign-app-maximized → same Dynamic Island idle state as the 5-minute
+  // inactivity timeout, just triggered by a different signal. Reuses
+  // _enterIdle()/_resetIdleTimer() directly rather than a separate mode, so
+  // there's exactly one "collapsed" visual state to maintain.
+
+  void _onForeignMaximizedChanged() {
+    if (!mounted) return;
+    if (ref.read(financePanelProvider)) return; // never collapse while finance is open
+
+    final maximized = ForeignWindowWatcher.instance.isForeignMaximized.value;
+    if (maximized && !_isIdle) {
+      _idleTimer?.cancel(); // this trigger takes over from local inactivity
+      _enterIdle();
+    } else if (!maximized && _isIdle) {
+      if (_suppressForeignWake) return; // just a mini-player click, not a real switch-back
+      _resetIdleTimer(); // same "wake up" path as user interaction
+    }
+  }
+
+  /// Arms a brief window during which [_onForeignMaximizedChanged] ignores
+  /// "foreign window no longer maximized" — called on every idle-island
+  /// mini-player tap so pressing a Spotify button doesn't itself wake the
+  /// sidebar. 1.2s comfortably covers ForeignWindowWatcher's 1s poll tick.
+  void _suppressForeignWakeBriefly() {
+    _suppressForeignWake = true;
+    _suppressForeignWakeTimer?.cancel();
+    _suppressForeignWakeTimer = Timer(const Duration(milliseconds: 1200), () {
+      _suppressForeignWake = false;
     });
   }
 
@@ -255,10 +307,18 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     );
   }
 
-  /// Empty content for idle mode - the window itself is the Dynamic Island.
+  /// Idle content — the 35px-tall "Dynamic Island" window. Keeps the arch
+  /// pill (voice listening + Spotify mini player) alive and visible instead
+  /// of going dark; expand-on-tap is disabled since there's no vertical
+  /// room for the prev/pause/next row.
   Widget _buildIdleContent() {
-    // Return an empty container since the window manager handles the display
-    return Container(key: const ValueKey('idle'), color: Colors.transparent);
+    return ArchWidget(
+      key: const ValueKey('idle'),
+      onCommand: _handleCommand,
+      showExpanded: false,
+      onWake: _resetIdleTimer,
+      onInteract: _suppressForeignWakeBriefly,
+    );
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -268,51 +328,59 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
     final isFinanceOpen = ref.watch(financePanelProvider);
     final isPinned = ref.watch(pinnedProvider);
 
-    return Listener(
-      // Only pointer DOWN (click/tap) wakes the app from idle.
-      onPointerDown: (_) => _resetIdleTimer(),
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Stack(
-          children: [
-            // ── Rounded sidebar shell — opaque when a bright window is behind ──
-            ValueListenableBuilder<bool>(
-              valueListenable:
-                  BackgroundSensorService.instance.isLightBackground,
-              builder: (context, isLight, child) => ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 600),
-                  curve: Curves.easeInOut,
-                  width: double.infinity,
-                  height: double.infinity,
-                  decoration: BoxDecoration(
-                    color: AppColors.durDark.withAlpha(isLight ? 220 : 102),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: child,
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          // ── Rounded sidebar shell — opaque when a bright window is behind ──
+          ValueListenableBuilder<bool>(
+            valueListenable:
+                BackgroundSensorService.instance.isLightBackground,
+            builder: (context, isLight, child) => ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeInOut,
+                width: double.infinity,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: AppColors.durDark.withAlpha(isLight ? 220 : 102),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-              ),
-              child: Stack(
-                children: [
-                  SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      child: _isIdle
-                          ? _buildIdleContent()
-                          : _buildFullContent(),
-                    ),
-                  ),
-                ],
+                child: child,
               ),
             ),
+            child: Stack(
+              children: [
+                SafeArea(
+                  child: _isIdle
+                      // No blanket "any tap wakes" here — a tap on the
+                      // Spotify transport buttons must NOT expand the
+                      // window. ArchWidget wakes explicitly via [onWake]
+                      // only when the track/art area itself is tapped.
+                      ? Center(child: _buildIdleContent())
+                      : Listener(
+                          // Only pointer DOWN (click/tap) keeps the idle
+                          // countdown reset while the full sidebar is shown.
+                          onPointerDown: (_) => _resetIdleTimer(),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            child: _buildFullContent(),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
 
-            // ── Finance panel — slides up from the bottom ─────────────────────
-            if (isFinanceOpen)
-              AnimatedBuilder(
+          // ── Finance panel — slides up from the bottom ─────────────────────
+          if (isFinanceOpen)
+            Listener(
+              onPointerDown: (_) => _resetIdleTimer(),
+              child: AnimatedBuilder(
                 animation: _financeAnim,
                 builder: (context, child) {
                   final offset = (1.0 - _financeAnim.value) * 844.0;
@@ -323,10 +391,10 @@ class _UnifiedScreenState extends ConsumerState<UnifiedScreen>
                 },
                 child: FinancePanelOverlay(onClose: _closeFinance),
               ),
-          ],
-        ),
+            ),
+        ],
       ),
-    ); // closes Listener + Scaffold
+    );
   }
 }
 

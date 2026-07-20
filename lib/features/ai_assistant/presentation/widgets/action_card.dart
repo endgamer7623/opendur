@@ -43,7 +43,9 @@ class ActionCard extends StatelessWidget {
                 ),
                 if (reason != null && reason.isNotEmpty) ...[
                   const SizedBox(height: 3),
-                  Text(reason, style: AppTextStyles.bodySmall),
+                  Text(reason,
+                      style: AppTextStyles.bodySmall
+                          .copyWith(color: Colors.white70)),
                 ],
                 for (final line in extra) ...[
                   const SizedBox(height: 2),

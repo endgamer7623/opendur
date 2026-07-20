@@ -36,6 +36,18 @@ class Settings(BaseSettings):
     gmail_client_id: str = ""
     gmail_client_secret: str = ""
 
+    # ── Live investment accounts (read-only) ───────────────────────────────
+    trading212_api_key: str = ""
+    trading212_api_secret: str = ""
+    trading212_env: str = "live"  # "live" or "demo"
+
+    # Exness — read via a local MT5 terminal (MetaTrader5 pip package), using
+    # the investor (read-only) password, not the trading password.
+    exness_mt5_login: str = ""
+    exness_mt5_password: str = ""
+    exness_mt5_server: str = ""
+    exness_mt5_terminal_path: str = ""  # optional — auto-detected if blank
+
     secret_key: str = "dev-secret-key"
     environment: str = "development"
     allowed_origins: str = "http://localhost:3000"

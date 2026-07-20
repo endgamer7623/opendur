@@ -17,30 +17,30 @@ class BillRepository {
   // ── Streams ──────────────────────────────────────────────────────────────
 
   Stream<List<BillModel>> watchAll() {
-    return _firebase
-        .bills(_uid)
-        .orderBy('nextDueDate')
-        .snapshots()
-        .map(
-          (snap) => snap.docs
-              .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
-              .toList(),
-        );
+    // No orderBy — compound queries trigger a Firestore Windows threading bug
+    // where the C++ SDK delivers callbacks on a non-platform thread, crashing
+    // the app. Sort in Dart instead.
+    return _firebase.bills(_uid).snapshots().map((snap) {
+      final items = snap.docs
+          .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
+          .toList();
+      items.sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+      return items;
+    });
   }
 
   Stream<List<BillModel>> watchUpcoming({int days = 30}) {
+    // No where/orderBy — same Windows threading issue. Filter and sort in
+    // Dart instead.
     final cutoff = DateTime.now().add(Duration(days: days));
-    return _firebase
-        .bills(_uid)
-        .where('nextDueDate', isLessThanOrEqualTo: Timestamp.fromDate(cutoff))
-        .where('isPaid', isEqualTo: false)
-        .orderBy('nextDueDate')
-        .snapshots()
-        .map(
-          (snap) => snap.docs
-              .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
-              .toList(),
-        );
+    return _firebase.bills(_uid).snapshots().map((snap) {
+      final items = snap.docs
+          .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
+          .where((b) => !b.isPaid && !b.nextDueDate.isAfter(cutoff))
+          .toList();
+      items.sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+      return items;
+    });
   }
 
   // ── CRUD ─────────────────────────────────────────────────────────────────

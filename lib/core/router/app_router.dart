@@ -20,11 +20,11 @@ import 'package:opendur/features/investments/presentation/investments_screen.dar
 import 'package:opendur/features/investments/presentation/portfolio_history_screen.dart';
 import 'package:opendur/features/savings/domain/savings_goal_model.dart';
 import 'package:opendur/features/savings/presentation/add_goal_screen.dart';
+import 'package:opendur/features/savings/presentation/goal_detail_screen.dart';
 import 'package:opendur/features/savings/presentation/savings_screen.dart';
 import 'package:opendur/features/settings/presentation/allocation_rules_screen.dart';
 import 'package:opendur/features/settings/presentation/bank_link_screen.dart';
 import 'package:opendur/features/settings/presentation/settings_screen.dart';
-import 'package:opendur/features/trading/screens/trading_screen.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
 
 abstract final class AppRoutes {
@@ -45,7 +45,6 @@ abstract final class AppRoutes {
   static const settings = '/settings';
   static const allocationRules = '/settings/allocation-rules';
   static const bankLink = '/settings/bank-link';
-  static const trading = '/trading';
 }
 
 final routerProvider = Provider<GoRouter>((ref) {
@@ -93,7 +92,11 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: AppRoutes.bills,
             pageBuilder: (_, _) => const NoTransitionPage(child: BillsScreen()),
             routes: [
-              GoRoute(path: 'add', builder: (_, _) => const AddBillScreen()),
+              GoRoute(
+                path: 'add',
+                builder: (context, state) =>
+                    AddBillScreen(editBill: state.extra as BillModel?),
+              ),
               GoRoute(
                 path: ':id',
                 builder: (context, state) => BillDetailScreen(
@@ -114,6 +117,13 @@ final routerProvider = Provider<GoRouter>((ref) {
                   final goal = state.extra as SavingsGoalModel?;
                   return AddGoalScreen(editGoal: goal);
                 },
+              ),
+              GoRoute(
+                path: ':id',
+                builder: (context, state) => GoalDetailScreen(
+                  goalId: state.pathParameters['id']!,
+                  initial: state.extra as SavingsGoalModel?,
+                ),
               ),
             ],
           ),
@@ -146,11 +156,6 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: AppRoutes.dur,
             pageBuilder: (_, _) =>
                 const NoTransitionPage(child: DurChatScreen()),
-          ),
-          GoRoute(
-            path: AppRoutes.trading,
-            pageBuilder: (_, _) =>
-                const NoTransitionPage(child: TradingScreen()),
           ),
         ],
       ),
@@ -281,15 +286,6 @@ class _WalletBottomNavigation extends StatelessWidget {
                   onTap: () {
                     Navigator.pop(sheetContext);
                     context.go(AppRoutes.investments);
-                  },
-                ),
-                _RouteMenuTile(
-                  icon: Icons.candlestick_chart_rounded,
-                  label: 'Trades',
-                  selected: location.startsWith(AppRoutes.trading),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    context.go(AppRoutes.trading);
                   },
                 ),
               ],

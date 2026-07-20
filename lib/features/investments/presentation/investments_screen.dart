@@ -13,7 +13,9 @@ import 'package:opendur/shared/widgets/empty_state.dart';
 import 'package:opendur/shared/widgets/loading_shimmer.dart';
 import 'package:opendur/core/services/proactive_service.dart';
 import 'package:opendur/core/services/voice_service.dart';
+import 'live_accounts_providers.dart';
 import 'widgets/asset_card.dart';
+import 'widgets/live_accounts_section.dart';
 import 'widgets/portfolio_pie_chart.dart';
 import 'widgets/roi_badge.dart';
 
@@ -59,6 +61,7 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
     final investmentsAsync = ref.watch(investmentsStreamProvider);
     final summary = ref.watch(portfolioSummaryProvider);
     final maturingSoon = ref.watch(maturingSoonProvider);
+    final liveUgx = ref.watch(liveAccountsUgxProvider);
 
     return Scaffold(
       backgroundColor: _bg,
@@ -106,7 +109,9 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
           onRetry: () => ref.invalidate(investmentsStreamProvider),
         ),
         data: (investments) {
-          if (investments.isEmpty) {
+          // Only show the empty state when there's truly nothing to show —
+          // no manually tracked investments AND no connected live accounts.
+          if (investments.isEmpty && liveUgx <= 0) {
             return _EmptyInvestments(
               onSeedData: () => _seedData(context, ref),
               onAddManually: () => context.push(AppRoutes.addInvestment),
@@ -123,12 +128,15 @@ class _InvestmentsScreenState extends ConsumerState<InvestmentsScreen>
 
               // ── Portfolio overview card ────────────────────────────────
               SliverToBoxAdapter(
-                child: _PortfolioOverviewCard(summary: summary),
+                child: _PortfolioOverviewCard(summary: summary, liveUgx: liveUgx),
               ),
 
+              // ── Live broker accounts (Trading212 / Exness) ─────────────
+              const SliverToBoxAdapter(child: LiveAccountsSection()),
+
               // ── Pie chart ─────────────────────────────────────────────
-              if (summary.hasInvestments)
-                SliverToBoxAdapter(child: _PieChartSection(summary: summary)),
+              if (summary.hasInvestments || liveUgx > 0)
+                const SliverToBoxAdapter(child: _PieChartSection()),
 
               // ── Tab bar ───────────────────────────────────────────────
               SliverToBoxAdapter(
@@ -286,7 +294,8 @@ class _GridMenuButton extends StatelessWidget {
 
 class _PortfolioOverviewCard extends StatelessWidget {
   final PortfolioSummary summary;
-  const _PortfolioOverviewCard({required this.summary});
+  final double liveUgx;
+  const _PortfolioOverviewCard({required this.summary, required this.liveUgx});
 
   @override
   Widget build(BuildContext context) {
@@ -311,7 +320,9 @@ class _PortfolioOverviewCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  CurrencyFormatter.format(summary.totalCurrentValue),
+                  CurrencyFormatter.format(
+                    summary.totalCurrentValue + liveUgx,
+                  ),
                   style: AppTextStyles.amountLarge.copyWith(color: _accent),
                 ),
               ),
@@ -380,12 +391,44 @@ class _MiniStat extends StatelessWidget {
 
 // ── Pie chart section ─────────────────────────────────────────────────────────
 
-class _PieChartSection extends StatelessWidget {
-  final PortfolioSummary summary;
-  const _PieChartSection({required this.summary});
+const _trading212SliceColor = Color(0xFF0F8A5F);
+const _exnessSliceColor = Color(0xFFCE0000);
+
+class _PieChartSection extends ConsumerWidget {
+  const _PieChartSection();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final summary = ref.watch(portfolioSummaryProvider);
+    final trading212Ugx = ref.watch(trading212UgxProvider);
+    final exnessUgx = ref.watch(exnessUgxProvider);
+
+    final slices = <PortfolioSlice>[
+      for (final e in summary.valueByType.entries)
+        if (e.value > 0)
+          PortfolioSlice(
+            label: e.key.label,
+            icon: e.key.icon,
+            color: colorForAssetType(e.key),
+            valueUgx: e.value,
+          ),
+      if (trading212Ugx != null && trading212Ugx > 0)
+        PortfolioSlice(
+          label: 'Trading212',
+          icon: '📈',
+          color: _trading212SliceColor,
+          valueUgx: trading212Ugx,
+        ),
+      if (exnessUgx != null && exnessUgx > 0)
+        PortfolioSlice(
+          label: 'Exness',
+          icon: '💹',
+          color: _exnessSliceColor,
+          valueUgx: exnessUgx,
+        ),
+    ];
+    final total = slices.fold(0.0, (sum, s) => sum + s.valueUgx);
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
@@ -396,20 +439,19 @@ class _PieChartSection extends StatelessWidget {
             style: AppTextStyles.headlineSmall.copyWith(color: Colors.white),
           ),
           const SizedBox(height: 12),
-          PortfolioPieChart(valueByType: summary.valueByType),
+          PortfolioPieChart(slices: slices),
           const SizedBox(height: 8),
           // Legend
           Wrap(
             spacing: 12,
             runSpacing: 8,
-            children: summary.valueByType.entries.where((e) => e.value > 0).map(
-              (e) {
-                final pct = summary.totalCurrentValue > 0
-                    ? (e.value / summary.totalCurrentValue * 100)
-                    : 0.0;
-                return _LegendItem(assetType: e.key, pct: pct);
-              },
-            ).toList(),
+            children: [
+              for (final s in slices)
+                _LegendItem(
+                  slice: s,
+                  pct: total > 0 ? (s.valueUgx / total * 100) : 0.0,
+                ),
+            ],
           ),
           const SizedBox(height: 16),
         ],
@@ -419,10 +461,10 @@ class _PieChartSection extends StatelessWidget {
 }
 
 class _LegendItem extends StatelessWidget {
-  final AssetType assetType;
+  final PortfolioSlice slice;
   final double pct;
 
-  const _LegendItem({required this.assetType, required this.pct});
+  const _LegendItem({required this.slice, required this.pct});
 
   @override
   Widget build(BuildContext context) {
@@ -432,37 +474,15 @@ class _LegendItem extends StatelessWidget {
         Container(
           width: 10,
           height: 10,
-          decoration: BoxDecoration(
-            color: _colorForType(assetType),
-            shape: BoxShape.circle,
-          ),
+          decoration: BoxDecoration(color: slice.color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 4),
         Text(
-          '${assetType.icon} ${pct.toStringAsFixed(1)}%',
+          '${slice.icon} ${pct.toStringAsFixed(1)}%',
           style: AppTextStyles.labelSmall.copyWith(color: Colors.white70),
         ),
       ],
     );
-  }
-
-  Color _colorForType(AssetType type) {
-    switch (type.category) {
-      case 'Government':
-        return const Color(0xFF1D9E75);
-      case 'Equity':
-        return AppColors.investmentsColor;
-      case 'Fund':
-        return const Color(0xFF3B82F6);
-      case 'Banking':
-        return const Color(0xFF8B5CF6);
-      case 'Property':
-        return const Color(0xFFE05252);
-      case 'Alternative':
-        return const Color(0xFF22C55E);
-      default:
-        return Colors.white24;
-    }
   }
 }
 

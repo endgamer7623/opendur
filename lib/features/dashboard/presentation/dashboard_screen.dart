@@ -6,6 +6,7 @@ import 'package:opendur/core/router/app_router.dart';
 import 'package:opendur/core/services/proactive_service.dart';
 import 'package:opendur/core/services/voice_service.dart';
 import 'package:opendur/core/utils/currency_formatter.dart';
+import 'package:opendur/features/investments/presentation/live_accounts_providers.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
 
 import 'dashboard_providers.dart';
@@ -60,20 +61,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         : 0.0;
 
     // Box 3 — Investments: performance mapped -20%..+20% → 0..1.
-    final invCapital = investments.fold<double>(
-      0,
-      (s, i) => s + i.capitalInvested,
-    );
-    final invValue = investments.fold<double>(
-      0,
-      (s, i) => s + i.computedCurrentValue,
-    );
+    // Folds in connected live broker accounts (Trading212/Exness) alongside
+    // manually-tracked investments, so ROI reflects the whole portfolio.
+    final liveCapital = ref.watch(liveAccountsCapitalUgxProvider);
+    final liveValue = ref.watch(liveAccountsUgxProvider);
+    final invCapital =
+        investments.fold<double>(0, (s, i) => s + i.capitalInvested) +
+        liveCapital;
+    final invValue =
+        investments.fold<double>(0, (s, i) => s + i.computedCurrentValue) +
+        liveValue;
     final roi = invCapital > 0
         ? (invValue - invCapital) / invCapital * 100
         : 0.0;
-    final investProgress = investments.isEmpty
-        ? 0.0
-        : ((roi + 20) / 40).clamp(0.0, 1.0).toDouble();
+    final investProgress = invCapital > 0
+        ? ((roi + 20) / 40).clamp(0.0, 1.0).toDouble()
+        : 0.0;
 
     // Amount in the account = total assets (savings + investments).
     final accountAmount = savCurrent + invValue;
@@ -574,11 +577,16 @@ class _BoxMenuItem extends StatelessWidget {
             const SizedBox(height: 8),
             ClipRRect(
               borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 6,
-                backgroundColor: Colors.white.withValues(alpha: 0.10),
-                color: _barGreen,
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: progress),
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeOutCubic,
+                builder: (context, animatedProgress, _) => LinearProgressIndicator(
+                  value: animatedProgress,
+                  minHeight: 6,
+                  backgroundColor: Colors.white.withValues(alpha: 0.10),
+                  color: _barGreen,
+                ),
               ),
             ),
           ],
@@ -760,12 +768,6 @@ class _NavMenu extends StatelessWidget {
       AppColors.investmentsColor,
     ),
     _NavItem('Dur AI', Icons.auto_awesome, AppRoutes.dur, _barGreen),
-    _NavItem(
-      'Trades',
-      Icons.candlestick_chart_rounded,
-      AppRoutes.trading,
-      AppColors.billsColor,
-    ),
   ];
 
   @override

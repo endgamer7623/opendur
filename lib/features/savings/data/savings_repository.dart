@@ -13,14 +13,16 @@ class SavingsRepository {
   String get _uid => _firebase.uid ?? '';
 
   Stream<List<SavingsGoalModel>> watchAll() {
-    return _firebase
-        .savingsGoals(_uid)
-        .orderBy('priority')
-        .snapshots()
-        .map((snap) => snap.docs
-            .map((d) =>
-                SavingsGoalModel.fromJson({...d.data(), 'id': d.id}))
-            .toList());
+    // No orderBy — compound queries trigger a Firestore Windows threading bug
+    // where the C++ SDK delivers callbacks on a non-platform thread, crashing
+    // the app. Sort in Dart instead.
+    return _firebase.savingsGoals(_uid).snapshots().map((snap) {
+      final items = snap.docs
+          .map((d) => SavingsGoalModel.fromJson({...d.data(), 'id': d.id}))
+          .toList();
+      items.sort((a, b) => a.priority.compareTo(b.priority));
+      return items;
+    });
   }
 
   Future<void> add(SavingsGoalModel goal) async {

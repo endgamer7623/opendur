@@ -12,8 +12,8 @@ import 'package:opendur/core/utils/app_date_utils.dart';
 import 'package:opendur/core/utils/currency_formatter.dart';
 import 'package:opendur/features/dashboard/presentation/dashboard_screen.dart'
     show showNavMenu;
-import 'package:opendur/features/savings/data/savings_repository.dart';
 import 'package:opendur/features/savings/domain/savings_goal_model.dart';
+import 'package:opendur/features/savings/presentation/savings_providers.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
 import 'package:opendur/shared/widgets/confirm_dialog.dart';
 import 'package:opendur/shared/widgets/empty_state.dart';
@@ -22,14 +22,6 @@ import 'package:opendur/shared/widgets/loading_shimmer.dart';
 // ── BNPL-style dark palette (shared look with the Bills screen) ──────────────
 const _bg = Color(0xFF0B0B0D);
 const _accentGreen = Color(0xFF1DB954);
-
-final _goalsStreamProvider = StreamProvider<List<SavingsGoalModel>>((ref) {
-  final uid = ref.watch(authStateProvider).valueOrNull?.uid;
-  if (uid == null) return Stream.value(mockSavingsGoals);
-  return SavingsRepository().watchAll();
-});
-
-final _savingsRepoProvider = Provider((_) => SavingsRepository());
 
 class SavingsScreen extends ConsumerStatefulWidget {
   const SavingsScreen({super.key});
@@ -53,7 +45,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final goalsAsync = ref.watch(_goalsStreamProvider);
+    final goalsAsync = ref.watch(goalsStreamProvider);
     final user = ref.watch(userProfileProvider).valueOrNull;
     final goals = goalsAsync.valueOrNull ?? const <SavingsGoalModel>[];
 
@@ -99,7 +91,7 @@ class _SavingsScreenState extends ConsumerState<SavingsScreen> {
                     loading: () => const ShimmerList(),
                     error: (e, _) => ErrorState(
                       message: e.toString(),
-                      onRetry: () => ref.invalidate(_goalsStreamProvider),
+                      onRetry: () => ref.invalidate(goalsStreamProvider),
                     ),
                     data: (goals) {
                       if (goals.isEmpty) {
@@ -632,8 +624,8 @@ class _GoalCardWrapper extends ConsumerWidget {
     return GoalCard(
       goal: goal,
       height: height,
-      // Tap → add funds; long-press → actions (edit / delete).
-      onTap: () => _showAddFundsDialog(context, ref, goal),
+      // Tap → BNPL-style detail screen; long-press → actions (incl. Add funds).
+      onTap: () => context.push('${AppRoutes.savings}/${goal.id}', extra: goal),
       onLongPress: () => _showActions(context, ref),
     );
   }
@@ -694,7 +686,7 @@ class _GoalCardWrapper extends ConsumerWidget {
                     message: 'This will remove the goal and its progress.',
                   );
                   if (confirmed == true) {
-                    await ref.read(_savingsRepoProvider).delete(goal.id);
+                    await ref.read(savingsRepositoryProvider).delete(goal.id);
                   }
                 },
               ),
@@ -746,7 +738,7 @@ class _GoalCardWrapper extends ConsumerWidget {
             onPressed: () {
               final amount = double.tryParse(ctrl.text.replaceAll(',', ''));
               if (amount != null && amount > 0) {
-                ref.read(_savingsRepoProvider).deposit(goal.id, amount);
+                ref.read(savingsRepositoryProvider).deposit(goal.id, amount);
                 Navigator.pop(context);
               }
             },

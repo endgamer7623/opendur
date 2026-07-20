@@ -17,15 +17,16 @@ class IncomeRepository {
   String get _uid => _firebase.uid ?? '';
 
   Stream<List<IncomeEntryModel>> watchAll() {
-    return _firebase
-        .income(_uid)
-        .orderBy('date', descending: true)
-        .limit(50)
-        .snapshots()
-        .map((snap) => snap.docs
-            .map((d) =>
-                IncomeEntryModel.fromJson({...d.data(), 'id': d.id}))
-            .toList());
+    // No orderBy/limit — compound queries trigger a Firestore Windows
+    // threading bug where the C++ SDK delivers callbacks on a non-platform
+    // thread, crashing the app. Sort and cap in Dart instead.
+    return _firebase.income(_uid).snapshots().map((snap) {
+      final items = snap.docs
+          .map((d) => IncomeEntryModel.fromJson({...d.data(), 'id': d.id}))
+          .toList();
+      items.sort((a, b) => b.date.compareTo(a.date));
+      return items.take(50).toList();
+    });
   }
 
   Future<String> recordIncome(IncomeEntryModel entry) async {

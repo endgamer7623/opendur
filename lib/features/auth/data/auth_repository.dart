@@ -119,6 +119,20 @@ class AuthRepository {
     }
   }
 
+  // ── Password reset ────────────────────────────────────────────────────────
+  Future<void> sendPasswordResetEmail(String email) async {
+    debugPrint('=== [AuthRepository] PASSWORD RESET START ===');
+    debugPrint('🔑 [AuthRepository] sendPasswordResetEmail: Email=$email');
+    try {
+      await _firebase.auth.sendPasswordResetEmail(email: email);
+      debugPrint('🔑 [AuthRepository] sendPasswordResetEmail: Email sent');
+    } catch (e, stack) {
+      debugPrint('❌ [AuthRepository] sendPasswordResetEmail ERROR: $e');
+      debugPrint('🔑 [AuthRepository] Stack trace: $stack');
+      rethrow;
+    }
+  }
+
   // ── Sign out ──────────────────────────────────────────────────────────────
   Future<void> signOut() async {
     debugPrint('=== [AuthRepository] SIGN OUT START ===');

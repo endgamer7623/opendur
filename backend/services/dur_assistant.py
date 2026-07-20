@@ -633,59 +633,6 @@ async def call_llm(
         return "I'm having trouble connecting right now. Please try again in a moment.", []
 
 
-async def call_trading_llm(system: str, messages: list[dict]) -> str:
-    """Like call_llm but enables the Anthropic web_search tool for live market data.
-    Runs a tool-use loop (max 6 iterations) until stop_reason == 'end_turn'.
-    Falls back to plain call_llm() on any exception or missing key.
-    """
-    settings = get_settings()
-    if not settings.anthropic_api_key:
-        reply, _ = await call_llm(system, messages)
-        return reply
-    try:
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-        tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}]
-        current_messages = list(messages)
-        response = None
-        for iteration in range(6):
-            print(f"  🌐 [call_trading_llm] iteration {iteration + 1}")
-            response = await client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=2000,
-                system=system,
-                messages=current_messages,
-                tools=tools,
-            )
-            print(f"  🌐 [call_trading_llm] stop_reason={response.stop_reason}")
-            if response.stop_reason == "end_turn":
-                return " ".join(
-                    b.text for b in response.content
-                    if getattr(b, "text", None) is not None
-                ).strip()
-            if response.stop_reason == "tool_use":
-                current_messages.append({"role": "assistant", "content": response.content})
-                tool_results = [
-                    {"type": "tool_result", "tool_use_id": b.id, "content": ""}
-                    for b in response.content
-                    if hasattr(b, "type") and b.type == "tool_use"
-                ]
-                current_messages.append({"role": "user", "content": tool_results})
-            else:
-                break
-        # Extract any text from the last response
-        if response:
-            return " ".join(
-                b.text for b in response.content
-                if getattr(b, "text", None) is not None
-            ).strip()
-        return ""
-    except Exception as e:
-        print(f"  ⚠️  [call_trading_llm] {e} — falling back to call_llm")
-        reply, _ = await call_llm(system, messages)
-        return reply
-
-
 def _parse_actions(text: str) -> list[dict[str, Any]]:
     """Extract structured action blocks from Dur's reply.
 

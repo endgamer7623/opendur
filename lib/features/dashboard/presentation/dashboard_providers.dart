@@ -1,5 +1,4 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:opendur/core/services/firebase_service.dart';
 import 'package:opendur/features/bills/domain/bill_model.dart';
 import 'package:opendur/features/income/domain/income_entry_model.dart';
@@ -14,16 +13,21 @@ final dashboardBillsProvider =
   final uid = authState.valueOrNull?.uid;
   if (uid == null) return Stream.value(mockBills);
 
-  return FirebaseService.instance
-      .bills(uid)
-      .where('nextDueDate',
-          isGreaterThanOrEqualTo: Timestamp.fromDate(
-              DateTime.now().subtract(const Duration(days: 1))))
-      .orderBy('nextDueDate')
-      .snapshots()
-      .map((snap) => snap.docs
-          .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
-          .toList());
+  // No where/orderBy — compound queries trigger a Firestore Windows
+  // threading bug where the C++ SDK delivers callbacks on a non-platform
+  // thread, crashing the app. Sort in Dart instead.
+  //
+  // No date-window filter here (unlike some other bill views) — this feeds
+  // the "fraction paid" progress bar, which needs every bill (including
+  // ones paid or overdue well in the past) to be counted, matching what
+  // the main Bills screen shows.
+  return FirebaseService.instance.bills(uid).snapshots().map((snap) {
+    final items = snap.docs
+        .map((d) => BillModel.fromJson({...d.data(), 'id': d.id}))
+        .toList();
+    items.sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+    return items;
+  });
 });
 
 // ── Savings goals ─────────────────────────────────────────────────────────────
@@ -33,13 +37,16 @@ final dashboardSavingsProvider =
   final uid = authState.valueOrNull?.uid;
   if (uid == null) return Stream.value(mockSavingsGoals);
 
-  return FirebaseService.instance
-      .savingsGoals(uid)
-      .orderBy('priority')
-      .snapshots()
-      .map((snap) => snap.docs
-          .map((d) => SavingsGoalModel.fromJson({...d.data(), 'id': d.id}))
-          .toList());
+  // No orderBy — compound queries trigger a Firestore Windows threading bug
+  // where the C++ SDK delivers callbacks on a non-platform thread, crashing
+  // the app. Sort in Dart instead.
+  return FirebaseService.instance.savingsGoals(uid).snapshots().map((snap) {
+    final items = snap.docs
+        .map((d) => SavingsGoalModel.fromJson({...d.data(), 'id': d.id}))
+        .toList();
+    items.sort((a, b) => a.priority.compareTo(b.priority));
+    return items;
+  });
 });
 
 // ── Investments ───────────────────────────────────────────────────────────────
@@ -65,12 +72,14 @@ final lastIncomeProvider =
   final uid = authState.valueOrNull?.uid;
   if (uid == null) return Stream.value(mockIncomeEntries);
 
-  return FirebaseService.instance
-      .income(uid)
-      .orderBy('date', descending: true)
-      .limit(1)
-      .snapshots()
-      .map((snap) => snap.docs
-          .map((d) => IncomeEntryModel.fromJson({...d.data(), 'id': d.id}))
-          .toList());
+  // No orderBy/limit — compound queries trigger a Firestore Windows
+  // threading bug where the C++ SDK delivers callbacks on a non-platform
+  // thread, crashing the app. Sort and cap in Dart instead.
+  return FirebaseService.instance.income(uid).snapshots().map((snap) {
+    final items = snap.docs
+        .map((d) => IncomeEntryModel.fromJson({...d.data(), 'id': d.id}))
+        .toList();
+    items.sort((a, b) => b.date.compareTo(a.date));
+    return items.take(1).toList();
+  });
 });

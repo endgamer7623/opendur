@@ -60,7 +60,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       debugPrint(
         '🔑 [login_screen] Google sign-in success, navigating to dashboard',
       );
-      if (mounted) context.go(AppRoutes.dashboard);
+      // No GoRouter above this screen in the unified sidebar app — the auth
+      // gate in app.dart reacts to authStateProvider and swaps screens on
+      // its own. Only navigate if a GoRouter ancestor actually exists
+      // (e.g. the legacy app_router.dart flow).
+      if (mounted && GoRouter.maybeOf(context) != null) {
+        context.go(AppRoutes.dashboard);
+      }
     } catch (e, stack) {
       debugPrint('❌ [login_screen] Google sign-in error: $e');
       debugPrint('🔑 [login_screen] Stack: $stack');
@@ -84,7 +90,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       debugPrint(
         '🔑 [login_screen] Email sign-in success, navigating to dashboard',
       );
-      if (mounted) context.go(AppRoutes.dashboard);
+      // No GoRouter above this screen in the unified sidebar app — the auth
+      // gate in app.dart reacts to authStateProvider and swaps screens on
+      // its own. Only navigate if a GoRouter ancestor actually exists
+      // (e.g. the legacy app_router.dart flow).
+      if (mounted && GoRouter.maybeOf(context) != null) {
+        context.go(AppRoutes.dashboard);
+      }
     } on FirebaseAuthException catch (e) {
       debugPrint(
         '❌ [login_screen] Email sign-in FirebaseAuthException: code=${e.code}, message=${e.message}',
@@ -116,7 +128,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       debugPrint(
         '🔑 [login_screen] Account created successfully, navigating to dashboard',
       );
-      if (mounted) context.go(AppRoutes.dashboard);
+      // No GoRouter above this screen in the unified sidebar app — the auth
+      // gate in app.dart reacts to authStateProvider and swaps screens on
+      // its own. Only navigate if a GoRouter ancestor actually exists
+      // (e.g. the legacy app_router.dart flow).
+      if (mounted && GoRouter.maybeOf(context) != null) {
+        context.go(AppRoutes.dashboard);
+      }
     } on FirebaseAuthException catch (e) {
       debugPrint(
         '❌ [login_screen] Create account FirebaseAuthException: code=${e.code}, message=${e.message}',
@@ -129,6 +147,122 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     } finally {
       ref.read(_loginLoadingProvider.notifier).state = false;
     }
+  }
+
+  Future<void> _forgotPassword() async {
+    debugPrint('🔑 === [login_screen] FORGOT PASSWORD PRESSED ===');
+    final emailCtrl = TextEditingController(text: _emailCtrl.text.trim());
+    final formKey = GlobalKey<FormState>();
+    var isLoading = false;
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (_, setDialogState) {
+            Future<void> submit() async {
+              if (!formKey.currentState!.validate()) return;
+              final email = emailCtrl.text.trim();
+              setDialogState(() {
+                isLoading = true;
+                errorText = null;
+              });
+              try {
+                await ref.read(_authRepoProvider).sendPasswordResetEmail(email);
+                debugPrint('🔑 [login_screen] Password reset email sent to $email');
+                if (dialogContext.mounted) Navigator.pop(dialogContext);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Password reset email sent to $email'),
+                      backgroundColor: AppColors.positive,
+                    ),
+                  );
+                }
+              } on FirebaseAuthException catch (e) {
+                debugPrint(
+                  '❌ [login_screen] Password reset FirebaseAuthException: code=${e.code}',
+                );
+                setDialogState(() {
+                  isLoading = false;
+                  errorText = _friendlyAuthError(e.code);
+                });
+              } catch (e) {
+                debugPrint('❌ [login_screen] Password reset error: $e');
+                setDialogState(() {
+                  isLoading = false;
+                  errorText = 'Something went wrong. Please try again.';
+                });
+              }
+            }
+
+            return AlertDialog(
+              title: const Text('Reset password'),
+              content: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "Enter your account email and we'll send you a link to reset your password.",
+                      style: AppTextStyles.bodySmall.copyWith(
+                        color: AppColors.lightTextSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      autofocus: true,
+                      enabled: !isLoading,
+                      onFieldSubmitted: (_) => submit(),
+                      decoration: const InputDecoration(
+                        labelText: AppStrings.email,
+                        prefixIcon: Icon(Icons.email_outlined),
+                      ),
+                      validator: (v) => v == null || !v.contains('@')
+                          ? 'Enter a valid email'
+                          : null,
+                    ),
+                    if (errorText != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        errorText!,
+                        style: const TextStyle(color: AppColors.negative),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: isLoading
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: isLoading ? null : submit,
+                  child: isLoading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.lightBg,
+                          ),
+                        )
+                      : const Text('Send reset link'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    emailCtrl.dispose();
   }
 
   String _friendlyAuthError(String code) {
@@ -305,7 +439,27 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             ? 'Password must be 6+ characters'
                             : null,
                       ),
-                      const SizedBox(height: 16),
+                      if (!_isSignUp) ...[
+                        const SizedBox(height: 4),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: isLoading ? null : _forgotPassword,
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              'Forgot password?',
+                              style: AppTextStyles.bodySmall.copyWith(
+                                color: AppColors.lightTextSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
                         child: ElevatedButton(

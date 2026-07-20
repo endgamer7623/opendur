@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:opendur/core/services/api_service.dart';
+import 'package:opendur/core/services/hive_service.dart';
 import 'package:opendur/core/services/mode0_personality_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -15,11 +16,33 @@ class VoiceService {
   VoiceService._();
   static final VoiceService instance = VoiceService._();
 
+  // ── Listening on/off toggle (persisted to Hive — survives app restart) ────
+  static const _listeningEnabledKey = 'voice_listening_enabled';
+
+  static bool get listeningEnabled =>
+      HiveService.prefs.get(_listeningEnabledKey, defaultValue: true) as bool;
+
+  static set listeningEnabled(bool value) =>
+      HiveService.prefs.put(_listeningEnabledKey, value);
+
+  /// Toggle the persisted flag and, if turning listening off while a session
+  /// is active, stop it immediately rather than waiting for it to wind down.
+  Future<void> setListeningEnabled(bool value) async {
+    listeningEnabled = value;
+    if (!value && _isListening) await stopListening();
+  }
+
   final _tts = FlutterTts();
   final _recorder = AudioRecorder();
   AudioPlayer? _audioPlayer; // plays Google TTS WAV audio
 
   bool _ttsReady = false;
+  // Whether the native flutter_tts engine has an utterance in flight — Google
+  // Cloud TTS (via audioplayers) handles most speech, so flutter_tts is often
+  // never actually invoked. Its Windows plugin crashes if stop() is called
+  // while it was never asked to speak, so stopSpeaking() only touches it
+  // when this is true.
+  bool _nativeTtsSpeaking = false;
 
   // ── Listening session state ───────────────────────────────────────────────
   bool _isListening = false;
@@ -223,7 +246,12 @@ class VoiceService {
     await _tts.setSpeechRate(
       voice['rate']!,
     ); // TODO: tune per-platform (iOS vs Android scale setSpeechRate differently)
-    await _tts.speak(clean);
+    _nativeTtsSpeaking = true;
+    try {
+      await _tts.speak(clean);
+    } finally {
+      _nativeTtsSpeaking = false;
+    }
     onComplete?.call();
   }
 
@@ -262,14 +290,32 @@ class VoiceService {
       );
       if (fallbackText.isNotEmpty) {
         if (!_ttsReady) await initTts();
-        await _tts.speak(fallbackText);
+        _nativeTtsSpeaking = true;
+        try {
+          await _tts.speak(fallbackText);
+        } finally {
+          _nativeTtsSpeaking = false;
+        }
       }
     }
   }
 
   Future<void> stopSpeaking() async {
     await _audioPlayer?.stop();
-    await _tts.stop();
+    // Only call into the native flutter_tts engine when it actually has an
+    // utterance in flight. Most speech goes through Google Cloud TTS
+    // (_playCloudAudio) instead, so flutter_tts is frequently never used at
+    // all — its Windows plugin crashes if stop() is called on an engine that
+    // was never asked to speak.
+    if (_ttsReady && _nativeTtsSpeaking) {
+      try {
+        await _tts.stop();
+      } catch (e) {
+        debugPrint('🔊 [VoiceService] Error stopping TTS: $e');
+      } finally {
+        _nativeTtsSpeaking = false;
+      }
+    }
   }
 
   // ── STT: record (WASAPI/AAUDIO) + OpenAI Whisper via backend ─────────────
@@ -291,6 +337,11 @@ class VoiceService {
         '🎙️ [VoiceService] Already listening — ignoring duplicate call',
       );
       return true;
+    }
+
+    if (!listeningEnabled) {
+      debugPrint('🎙️ [VoiceService] listen() blocked — listening disabled by user');
+      return false;
     }
 
     bool hasPermission = true;

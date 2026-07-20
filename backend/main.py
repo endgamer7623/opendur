@@ -22,10 +22,10 @@ from routers.income import router as income_router
 from routers.bills import router as bills_router
 from routers.savings import router as savings_router
 from routers.investments import router as investments_router
+from routers.live_accounts import router as live_accounts_router
 from routers.allocation import router as allocation_router
 from routers.assistant import router as assistant_router
 from routers.settings_router import router as settings_router
-from routers.trading import router as trading_router
 from routers.rates import router as rates_router
 from routers.computer import router as computer_router
 from routers.transcribe import router as transcribe_router
@@ -79,10 +79,10 @@ app.include_router(income_router, prefix=API_PREFIX)
 app.include_router(bills_router, prefix=API_PREFIX)
 app.include_router(savings_router, prefix=API_PREFIX)
 app.include_router(investments_router, prefix=API_PREFIX)
+app.include_router(live_accounts_router, prefix=API_PREFIX)
 app.include_router(allocation_router, prefix=API_PREFIX)
 app.include_router(assistant_router, prefix=API_PREFIX)
 app.include_router(settings_router, prefix=API_PREFIX)
-app.include_router(trading_router, prefix=API_PREFIX)
 app.include_router(rates_router, prefix=API_PREFIX)
 app.include_router(computer_router, prefix=API_PREFIX)
 app.include_router(transcribe_router, prefix=API_PREFIX)

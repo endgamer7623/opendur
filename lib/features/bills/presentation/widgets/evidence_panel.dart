@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import 'package:opendur/core/constants/app_colors.dart';
 import 'package:opendur/core/constants/app_text_styles.dart';
@@ -8,8 +11,10 @@ import 'package:opendur/core/services/api_service.dart';
 /// Bottom-sheet panel for the DUR Evidence & Reconciliation layer.
 ///
 /// Lets the user:
-///   • Sync Gmail receipts (Spotify + Netflix)
-///   • Forward an SMS transaction alert for matching
+///   • Connect their Google account and sync financial emails
+///     (bank/mobile-money alerts, purchase receipts, subscriptions) —
+///     auto-syncs every 5 minutes server-side; this panel also offers a
+///     manual sync for an immediate refresh
 ///   • Review and resolve ambiguous events
 class EvidencePanel extends ConsumerStatefulWidget {
   const EvidencePanel({super.key});
@@ -28,23 +33,89 @@ class EvidencePanel extends ConsumerStatefulWidget {
 }
 
 class _EvidencePanelState extends ConsumerState<EvidencePanel> {
-  final _smsController = TextEditingController();
   bool _gmailSyncing = false;
-  bool _smsSubmitting = false;
   String? _lastResult;
   List<Map<String, dynamic>> _ambiguous = [];
   bool _loadingAmbiguous = false;
+
+  bool _checkingGmailStatus = true;
+  bool _gmailAuthorized = false;
+  bool _connectingGmail = false;
+  Timer? _gmailPollTimer;
+
+  List<Map<String, dynamic>> _recentEmailEvents = [];
+  bool _loadingRecent = false;
 
   @override
   void initState() {
     super.initState();
     _loadAmbiguous();
+    _checkGmailStatus();
+    _loadRecentEmailEvents();
   }
 
   @override
   void dispose() {
-    _smsController.dispose();
+    _gmailPollTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _checkGmailStatus() async {
+    try {
+      final res = await ApiService.instance.get<Map<String, dynamic>>('/gmail/status');
+      final authorized = (res.data ?? {})['authorized'] == true;
+      if (mounted) {
+        setState(() {
+          _gmailAuthorized = authorized;
+          _checkingGmailStatus = false;
+        });
+      }
+      if (authorized) {
+        _gmailPollTimer?.cancel();
+      }
+    } catch (_) {
+      if (mounted) setState(() => _checkingGmailStatus = false);
+    }
+  }
+
+  Future<void> _connectGmail() async {
+    setState(() => _connectingGmail = true);
+    try {
+      await ApiService.instance.post<Map<String, dynamic>>('/gmail/connect', data: {});
+      // Poll status every 3s for up to 2 minutes while the user approves in-browser.
+      var attempts = 0;
+      _gmailPollTimer?.cancel();
+      _gmailPollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
+        attempts++;
+        await _checkGmailStatus();
+        if (_gmailAuthorized || attempts >= 40) {
+          timer.cancel();
+          if (mounted) setState(() => _connectingGmail = false);
+          if (_gmailAuthorized) await _loadRecentEmailEvents();
+        }
+      });
+    } catch (e) {
+      setState(() => _connectingGmail = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open Google sign-in: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadRecentEmailEvents() async {
+    setState(() => _loadingRecent = true);
+    try {
+      final res = await ApiService.instance.get<Map<String, dynamic>>('/evidence/events');
+      final list = (res.data as List?)?.cast<Map<String, dynamic>>() ?? [];
+      final emailOnly = list.where((e) => e['channel'] == 'email').take(15).toList();
+      if (mounted) setState(() => _recentEmailEvents = emailOnly);
+    } catch (_) {
+      // non-fatal — panel still usable
+    } finally {
+      if (mounted) setState(() => _loadingRecent = false);
+    }
   }
 
   Future<void> _loadAmbiguous() async {
@@ -75,35 +146,12 @@ class _EvidencePanelState extends ConsumerState<EvidencePanel> {
       } else {
         setState(() => _lastResult = 'Synced: $ingested receipts, $matched matched');
         await _loadAmbiguous();
+        await _loadRecentEmailEvents();
       }
     } catch (e) {
       setState(() => _lastResult = 'Sync failed: $e');
     } finally {
       if (mounted) setState(() => _gmailSyncing = false);
-    }
-  }
-
-  Future<void> _submitSms() async {
-    final body = _smsController.text.trim();
-    if (body.isEmpty) return;
-    setState(() { _smsSubmitting = true; _lastResult = null; });
-    try {
-      final res = await ApiService.instance.post<List<dynamic>>(
-        '/evidence/ingest',
-        data: {'body': body},
-      );
-      final events = res.data ?? [];
-      setState(() {
-        _lastResult = events.isEmpty
-            ? 'SMS not recognised as a transaction'
-            : '${events.length} event(s) ingested';
-        _smsController.clear();
-      });
-      await _loadAmbiguous();
-    } catch (e) {
-      setState(() => _lastResult = 'Failed: $e');
-    } finally {
-      if (mounted) setState(() => _smsSubmitting = false);
     }
   }
 
@@ -162,50 +210,84 @@ class _EvidencePanelState extends ConsumerState<EvidencePanel> {
                 controller: controller,
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                 children: [
-                  // ── Gmail sync ─────────────────────────────────────────────
-                  _SectionHeader('Gmail Receipts'),
+                  // ── Google account connection ───────────────────────────────
+                  _SectionHeader('Google Account'),
                   const SizedBox(height: 8),
+                  if (_checkingGmailStatus)
+                    Row(
+                      children: [
+                        const SizedBox(
+                            width: 14, height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                        const SizedBox(width: 10),
+                        Text('Checking connection…', style: AppTextStyles.labelSmall),
+                      ],
+                    )
+                  else if (_gmailAuthorized)
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.positive.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.check_circle, color: AppColors.positive, size: 16),
+                          const SizedBox(width: 8),
+                          Text('Gmail connected', style: AppTextStyles.labelSmall),
+                        ],
+                      ),
+                    )
+                  else
+                    ElevatedButton.icon(
+                      onPressed: _connectingGmail ? null : _connectGmail,
+                      icon: _connectingGmail
+                          ? const SizedBox(
+                              width: 14, height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : const Icon(Icons.mail_outline, size: 16),
+                      label: Text(_connectingGmail
+                          ? 'Waiting for approval in browser…'
+                          : 'Connect Google Account'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.billsColor,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(40),
+                      ),
+                    ),
+                  if (_connectingGmail) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'A browser window opened — approve read-only Gmail access, then come back here.',
+                      style: AppTextStyles.labelSmall.copyWith(color: AppColors.lightTextSecondary),
+                    ),
+                  ],
+
+                  // ── Gmail sync ─────────────────────────────────────────────
+                  const SizedBox(height: 20),
+                  _SectionHeader('Financial Emails'),
+                  const SizedBox(height: 8),
+                  if (_gmailAuthorized)
+                    Text(
+                      'Auto-syncs every 5 minutes. Tap to refresh now.',
+                      style: AppTextStyles.labelSmall.copyWith(color: AppColors.lightTextSecondary),
+                    ),
+                  if (_gmailAuthorized) const SizedBox(height: 8),
                   ElevatedButton.icon(
-                    onPressed: _gmailSyncing ? null : _syncGmail,
+                    onPressed: (_gmailSyncing || !_gmailAuthorized) ? null : _syncGmail,
                     icon: _gmailSyncing
                         ? const SizedBox(
                             width: 14, height: 14,
                             child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.sync, size: 16),
-                    label: Text(_gmailSyncing ? 'Syncing…' : 'Sync Gmail (Spotify + Netflix)'),
+                    label: Text(_gmailSyncing
+                        ? 'Syncing…'
+                        : (_gmailAuthorized ? 'Sync now' : 'Connect Google Account first')),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.billsColor,
                       foregroundColor: Colors.white,
                       minimumSize: const Size.fromHeight(40),
                     ),
-                  ),
-
-                  // ── SMS forward ────────────────────────────────────────────
-                  const SizedBox(height: 20),
-                  _SectionHeader('Forward SMS'),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: _smsController,
-                    maxLines: 3,
-                    decoration: InputDecoration(
-                      hintText: 'Paste an Airtel/dfcu SMS transaction alert…',
-                      hintStyle: AppTextStyles.labelSmall,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: const BorderSide(color: AppColors.lightBorder),
-                      ),
-                      contentPadding: const EdgeInsets.all(12),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  ElevatedButton(
-                    onPressed: _smsSubmitting ? null : _submitSms,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.positive,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(40),
-                    ),
-                    child: Text(_smsSubmitting ? 'Submitting…' : 'Submit SMS'),
                   ),
 
                   // ── Last result banner ─────────────────────────────────────
@@ -247,6 +329,22 @@ class _EvidencePanelState extends ConsumerState<EvidencePanel> {
                       'ignore',
                     ),
                   )),
+
+                  // ── Recent email transactions ───────────────────────────────
+                  const SizedBox(height: 20),
+                  _SectionHeader('Recent Email Transactions'),
+                  const SizedBox(height: 8),
+                  if (_loadingRecent)
+                    const Center(child: CircularProgressIndicator()),
+                  if (!_loadingRecent && _recentEmailEvents.isEmpty)
+                    Text(
+                      _gmailAuthorized
+                          ? 'Nothing synced yet — tap "Sync" above.'
+                          : 'Connect your Google account to see detected transactions here.',
+                      style: AppTextStyles.labelSmall.copyWith(
+                          color: AppColors.lightTextSecondary),
+                    ),
+                  ..._recentEmailEvents.map((e) => _EmailEventTile(event: e)),
                   const SizedBox(height: 20),
                 ],
               ),
@@ -271,6 +369,71 @@ class _SectionHeader extends StatelessWidget {
           letterSpacing: 0.8,
         ),
       );
+}
+
+String _fmtAmount(double v) {
+  if (v >= 1000000) return 'UGX ${(v / 1000000).toStringAsFixed(1)}M';
+  if (v >= 1000) return 'UGX ${(v / 1000).toStringAsFixed(0)}K';
+  return 'UGX ${v.toStringAsFixed(0)}';
+}
+
+class _EmailEventTile extends StatelessWidget {
+  final Map<String, dynamic> event;
+  const _EmailEventTile({required this.event});
+
+  @override
+  Widget build(BuildContext context) {
+    final amount = (event['amount'] as num?)?.toDouble() ?? 0;
+    final cp = event['counterparty'] as String? ?? '';
+    final direction = event['direction'] as String? ?? 'debit';
+    final status = event['status'] as String? ?? 'unmatched';
+    final isCredit = direction == 'credit';
+    final occurredAt = DateTime.tryParse(event['occurred_at'] as String? ?? '');
+    final dateStr = occurredAt != null ? DateFormat('MMM d').format(occurredAt.toLocal()) : '';
+
+    final statusColor = switch (status) {
+      'matched' => AppColors.positive,
+      'ambiguous' => AppColors.warning,
+      'ignored' => AppColors.lightTextMuted,
+      _ => AppColors.lightTextSecondary,
+    };
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.lightBorder),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isCredit ? Icons.arrow_downward : Icons.arrow_upward,
+            size: 14,
+            color: isCredit ? AppColors.positive : AppColors.negative,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(cp.isEmpty ? 'Unknown' : cp, style: AppTextStyles.labelLarge),
+                Text('$dateStr · $status',
+                    style: AppTextStyles.labelSmall.copyWith(color: statusColor)),
+              ],
+            ),
+          ),
+          Text(
+            '${isCredit ? '+' : '-'}${_fmtAmount(amount)}',
+            style: AppTextStyles.labelLarge.copyWith(
+              color: isCredit ? AppColors.positive : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _AmbiguousCard extends StatelessWidget {
@@ -337,10 +500,4 @@ class _AmbiguousCard extends StatelessWidget {
                   color: color, fontSize: 11, fontWeight: FontWeight.w600)),
         ),
       );
-
-  String _fmtAmount(double v) {
-    if (v >= 1000000) return 'UGX ${(v / 1000000).toStringAsFixed(1)}M';
-    if (v >= 1000) return 'UGX ${(v / 1000).toStringAsFixed(0)}K';
-    return 'UGX ${v.toStringAsFixed(0)}';
-  }
 }

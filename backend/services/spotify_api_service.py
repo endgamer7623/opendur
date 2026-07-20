@@ -289,6 +289,37 @@ async def _player_command(method: str, path: str, json: dict | None = None) -> d
     return {"error": f"{r.status_code}: {r.text[:120]}"}
 
 
+async def get_now_playing() -> dict | None:
+    """Return the currently playing/paused track, or None if nothing is active."""
+    token = await _get_token()
+    async with httpx.AsyncClient() as client:
+        r = await client.get(
+            "https://api.spotify.com/v1/me/player/currently-playing",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=8.0,
+        )
+
+    if r.status_code == 204 or not r.content:
+        return None
+    r.raise_for_status()
+    data = r.json()
+
+    item = data.get("item")
+    if not item:
+        return None
+
+    images = (item.get("album") or {}).get("images", [])
+    return {
+        "is_playing": data.get("is_playing", False),
+        "track": item.get("name", ""),
+        "artist": ", ".join(a["name"] for a in item.get("artists", [])),
+        "album_art_url": images[0]["url"] if images else None,
+        "progress_ms": data.get("progress_ms", 0),
+        "duration_ms": item.get("duration_ms", 0),
+        "uri": item.get("uri"),
+    }
+
+
 async def pause_playback() -> dict:
     if not is_authorized():
         return {"error": "Spotify not authorized"}

@@ -1,6 +1,5 @@
 """
 Mode 0 AI assistant — computer control via Claude tool-use loop.
-Mirrors the call_trading_llm pattern from dur_assistant.py.
 """
 from __future__ import annotations
 
@@ -38,16 +37,23 @@ async def _get_device_location() -> dict:
     if _location_cache is not None:
         return _location_cache
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            r = await client.get("http://ip-api.com/json/")
-            data = r.json()
-            if data.get("status") == "success":
-                _location_cache = {
-                    "city": data.get("city", ""),
-                    "country": data.get("country", ""),
-                    "timezone": data.get("timezone", ""),
-                }
-                return _location_cache
+        # asyncio.wait_for is a hard backstop on top of httpx's own timeout —
+        # on some networks DNS resolution can hang past the client timeout,
+        # which would otherwise stall every Mode 0 request indefinitely since
+        # this is awaited before anything else in call_mode0_llm().
+        async def _fetch():
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                return await client.get("http://ip-api.com/json/")
+
+        r = await asyncio.wait_for(_fetch(), timeout=4.0)
+        data = r.json()
+        if data.get("status") == "success":
+            _location_cache = {
+                "city": data.get("city", ""),
+                "country": data.get("country", ""),
+                "timezone": data.get("timezone", ""),
+            }
+            return _location_cache
     except Exception:
         pass
     _location_cache = {}
@@ -566,9 +572,18 @@ async def _claude_loop(
             inputs = [b.input or {} for b in tool_blocks]
             print(f"  🔧 [Claude] Parallel tool calls: {names}")
 
+            # Each dispatch is bounded — unlike the Claude API call above,
+            # run_in_executor() has no timeout of its own, so a single tool
+            # that blocks forever (e.g. a screen-capture call hanging on a
+            # display/driver quirk) would otherwise hang the whole request
+            # with no way out. A stuck call still leaks its thread in the
+            # background, but the request itself always gets a response.
             loop = asyncio.get_running_loop()
             results = await asyncio.gather(
-                *[loop.run_in_executor(None, _dispatch_tool, n, inp) for n, inp in zip(names, inputs)],
+                *[
+                    asyncio.wait_for(loop.run_in_executor(None, _dispatch_tool, n, inp), timeout=20.0)
+                    for n, inp in zip(names, inputs)
+                ],
                 return_exceptions=True,
             )
 

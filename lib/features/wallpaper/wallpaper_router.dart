@@ -16,11 +16,11 @@ import 'package:opendur/features/investments/presentation/investments_screen.dar
 import 'package:opendur/features/investments/presentation/portfolio_history_screen.dart';
 import 'package:opendur/features/savings/domain/savings_goal_model.dart';
 import 'package:opendur/features/savings/presentation/add_goal_screen.dart';
+import 'package:opendur/features/savings/presentation/goal_detail_screen.dart';
 import 'package:opendur/features/savings/presentation/savings_screen.dart';
 import 'package:opendur/features/settings/presentation/allocation_rules_screen.dart';
 import 'package:opendur/features/settings/presentation/bank_link_screen.dart';
 import 'package:opendur/features/settings/presentation/settings_screen.dart';
-import 'package:opendur/features/trading/screens/trading_screen.dart';
 
 // Separate navigator key — must not share with the main app router.
 final _panelNavKey = GlobalKey<NavigatorState>(debugLabel: 'wallpaperPanel');
@@ -47,7 +47,8 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: 'add',
-                builder: (_, _) => const AddBillScreen(),
+                builder: (context, state) =>
+                    AddBillScreen(editBill: state.extra as BillModel?),
               ),
               GoRoute(
                 path: ':id',
@@ -67,6 +68,13 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
                 path: 'add-goal',
                 builder: (context, state) =>
                     AddGoalScreen(editGoal: state.extra as SavingsGoalModel?),
+              ),
+              GoRoute(
+                path: ':id',
+                builder: (context, state) => GoalDetailScreen(
+                  goalId: state.pathParameters['id']!,
+                  initial: state.extra as SavingsGoalModel?,
+                ),
               ),
             ],
           ),
@@ -95,11 +103,6 @@ final wallpaperRouterProvider = Provider<GoRouter>((ref) {
             path: '/dur',
             pageBuilder: (_, _) =>
                 const NoTransitionPage(child: DurChatScreen()),
-          ),
-          GoRoute(
-            path: '/trading',
-            pageBuilder: (_, _) =>
-                const NoTransitionPage(child: TradingScreen()),
           ),
         ],
       ),

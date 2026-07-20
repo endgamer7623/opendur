@@ -5,6 +5,7 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:opendur/core/services/bill_reset_service.dart';
 import 'package:opendur/core/theme/app_theme.dart';
 import 'package:opendur/core/utils/window_manager_helper.dart';
+import 'package:opendur/features/auth/presentation/login_screen.dart';
 import 'package:opendur/features/bills/data/bill_repository.dart';
 import 'package:opendur/features/unified/unified_screen.dart';
 import 'package:opendur/shared/providers/user_provider.dart';
@@ -81,7 +82,27 @@ class _OpenDurAppState extends ConsumerState<OpenDurApp>
         theme: AppTheme.dark,
         home: child,
       ),
-      child: const UnifiedScreen(),
+      child: const _AuthGate(),
+    );
+  }
+}
+
+/// Shows the login screen when signed out, the unified sidebar once
+/// Firebase Auth confirms a user — reactive, no manual navigation needed
+/// (there is no GoRouter above this in the widget tree).
+class _AuthGate extends ConsumerWidget {
+  const _AuthGate();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final authState = ref.watch(authStateProvider);
+    return authState.when(
+      data: (user) => user == null ? const LoginScreen() : const UnifiedScreen(),
+      loading: () => const Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(child: CircularProgressIndicator()),
+      ),
+      error: (_, _) => const LoginScreen(),
     );
   }
 }

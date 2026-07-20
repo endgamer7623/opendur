@@ -4,6 +4,7 @@ Provides chat (with tool-use AI), system info, and screenshot APIs.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -139,9 +140,15 @@ async def computer_chat(
 
 @router.get("/info")
 async def system_info(uid: str = Depends(get_current_uid)) -> dict:
-    """Return current system resource usage (CPU, RAM, disk, uptime)."""
+    """Return current system resource usage (CPU, RAM, disk, uptime).
+
+    get_system_info() calls psutil.cpu_percent(interval=0.5), which blocks
+    synchronously for that half-second — run it in a thread so it doesn't
+    stall the whole event loop (and every other client) for the duration.
+    """
     print(f"  🖥️  [computer.py] /info | uid={uid[:8]}…")
-    return get_system_info()
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, get_system_info)
 
 
 @router.post("/screenshot")
@@ -151,7 +158,8 @@ async def take_screenshot(
 ) -> dict:
     """Capture the primary monitor and return a base64-encoded PNG."""
     print(f"  📸 [computer.py] /screenshot | uid={uid[:8]}… monitor={monitor}")
-    b64 = capture_screen(monitor=monitor)
+    loop = asyncio.get_running_loop()
+    b64 = await loop.run_in_executor(None, capture_screen, monitor)
     return {
         "image_base64": b64,
         "has_image": bool(b64),

@@ -165,7 +165,12 @@ async def call_ollama_mode0(
                     inp = {}
 
                 print(f"  🦙 [Ollama] Dispatching: {name}")
-                result = await loop.run_in_executor(None, dispatch_fn, name, inp)
+                try:
+                    result = await asyncio.wait_for(
+                        loop.run_in_executor(None, dispatch_fn, name, inp), timeout=20.0
+                    )
+                except asyncio.TimeoutError:
+                    result = {"error": f"{name} timed out after 20s"}
 
                 executed_actions.append({
                     "tool": name,

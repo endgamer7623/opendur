@@ -18,6 +18,7 @@ import 'package:opendur/shared/widgets/empty_state.dart';
 import 'package:opendur/shared/widgets/loading_shimmer.dart';
 import 'widgets/bill_brand.dart';
 import 'widgets/bill_tile.dart';
+import 'widgets/evidence_panel.dart';
 
 // ── BNPL-style dark palette ──────────────────────────────────────────────────
 const _bg = Color(0xFF0B0B0D);
@@ -63,6 +64,7 @@ class _BillsScreenState extends ConsumerState<BillsScreen> {
                   displayName: user?.displayName ?? 'there',
                   photoUrl: user?.photoUrl,
                   onAdd: () => context.push(AppRoutes.addBill),
+                  onEvidence: () => EvidencePanel.show(context),
                 ),
                 _BalanceLimitCard(summary: summary),
               ],
@@ -126,11 +128,13 @@ class _Header extends StatelessWidget {
   final String displayName;
   final String? photoUrl;
   final VoidCallback onAdd;
+  final VoidCallback onEvidence;
 
   const _Header({
     required this.displayName,
     required this.photoUrl,
     required this.onAdd,
+    required this.onEvidence,
   });
 
   @override
@@ -147,6 +151,8 @@ class _Header extends StatelessWidget {
               children: [
                 _Avatar(photoUrl: photoUrl, displayName: displayName),
                 const Spacer(),
+                _EvidenceButton(onTap: onEvidence),
+                const SizedBox(width: 8),
                 _GridMenuButton(onTap: () => showNavMenu(context)),
               ],
             ),
@@ -234,6 +240,34 @@ class _GridMenuButton extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// Opens the Evidence & Reconciliation panel — connect Gmail, sync bank/
+// purchase/subscription emails, review matches.
+class _EvidenceButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _EvidenceButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 42,
+        height: 42,
+        decoration: const BoxDecoration(
+          color: Color(0xFF1B1B1E),
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(
+          Icons.verified_outlined,
+          color: _accentGreen,
+          size: 20,
         ),
       ),
     );

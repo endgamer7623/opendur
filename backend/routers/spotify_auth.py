@@ -15,10 +15,21 @@ One-time setup:
   3. Spotify redirects back here; tokens saved to .spotify_token.json
   4. All future play_spotify_api() calls work automatically
 """
+import webbrowser
+
 from fastapi import APIRouter
 from fastapi.responses import RedirectResponse, HTMLResponse
 
-from services.spotify_api_service import build_auth_url, exchange_code, is_authorized
+from services.spotify_api_service import (
+    build_auth_url,
+    exchange_code,
+    is_authorized,
+    get_now_playing,
+    pause_playback,
+    resume_playback,
+    next_track,
+    previous_track,
+)
 
 router = APIRouter(prefix="/spotify", tags=["spotify"])
 
@@ -60,3 +71,45 @@ async def spotify_auth(code: str = "", state: str = "", error: str = ""):
 @router.get("/status")
 async def spotify_status():
     return {"authorized": is_authorized()}
+
+
+@router.post("/connect")
+async def spotify_connect():
+    """Open the system browser to the OAuth flow — called from the Flutter
+    mini-player's "Connect Spotify" tap, avoids needing a url_launcher-style
+    plugin (and the Windows rebuild that would require) on the Flutter side.
+    """
+    webbrowser.open("http://127.0.0.1:8000/api/v1/spotify/auth")
+    return {"opened": True}
+
+
+@router.get("/now-playing")
+async def spotify_now_playing():
+    """Mini-player polling endpoint — current track + play state, or None."""
+    if not is_authorized():
+        return {"authorized": False, "playing": None}
+    try:
+        playing = await get_now_playing()
+        return {"authorized": True, "playing": playing}
+    except Exception as e:
+        return {"authorized": True, "playing": None, "error": str(e)}
+
+
+@router.post("/pause")
+async def spotify_pause():
+    return await pause_playback()
+
+
+@router.post("/resume")
+async def spotify_resume():
+    return await resume_playback()
+
+
+@router.post("/next")
+async def spotify_next():
+    return await next_track()
+
+
+@router.post("/previous")
+async def spotify_previous():
+    return await previous_track()

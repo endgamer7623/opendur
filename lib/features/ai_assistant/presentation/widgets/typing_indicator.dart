@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:opendur/core/constants/app_colors.dart';
+import '../dur_theme.dart';
 
 /// Animated three-dot typing indicator.
 class TypingIndicator extends StatefulWidget {
@@ -63,7 +63,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
             width: 6,
             height: 6,
             decoration: BoxDecoration(
-              color: AppColors.cardGradientStart
+              color: durAccent
                   .withValues(alpha: 0.5 + (_animations[i].value / 12)),
               shape: BoxShape.circle,
             ),

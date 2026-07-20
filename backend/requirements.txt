@@ -26,3 +26,5 @@ playwright>=1.40.0
 rapidfuzz>=3.0.0
 google-auth-oauthlib>=1.0.0
 google-api-python-client>=2.100.0
+pypdf>=4.0.0  # extracts text from PDF receipt attachments in the Gmail evidence channel
+MetaTrader5>=5.0.45  # Windows only — bridges to a local MT5 terminal for live Exness balance

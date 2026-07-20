@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:opendur/core/constants/app_colors.dart';
+import '../dur_theme.dart';
 
-/// Dur's avatar — a geometric diamond icon in durGold.
+/// Dur's avatar — a geometric diamond icon in the Dur accent colour.
 class DurAvatar extends StatelessWidget {
   final double size;
 
@@ -13,12 +13,12 @@ class DurAvatar extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: AppColors.cardGradientStart.withValues(alpha: 0.15),
+        color: durAccent.withValues(alpha: 0.15),
         shape: BoxShape.circle,
-        border: Border.all(color: AppColors.cardGradientStart.withValues(alpha: 0.4)),
+        border: Border.all(color: durAccent.withValues(alpha: 0.4)),
       ),
       child: Center(
-        child: Icon(Icons.diamond, color: AppColors.cardGradientStart, size: size * 0.5),
+        child: Icon(Icons.diamond, color: durAccent, size: size * 0.5),
       ),
     );
   }

@@ -6,6 +6,7 @@ Jobs:
   - monthly_summary_job        : 1st of month, 07:00 — monthly digest
   - weekly_portfolio_update_job: Sundays 09:00 — portfolio update
   - drift_watchdog_job         : 06:30 Africa/Kampala — flag attested bills past grace period
+  - gmail_auto_sync_job        : every 5 minutes — sync Gmail evidence for every user
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 from core.firebase_admin import get_firestore
 from services.notification_service import send_push
@@ -47,6 +49,13 @@ def create_scheduler() -> AsyncIOScheduler:
         drift_watchdog_job,
         CronTrigger(hour=6, minute=30, timezone="Africa/Kampala"),
         id="drift_watchdog",
+        replace_existing=True,
+    )
+
+    scheduler.add_job(
+        gmail_auto_sync_job,
+        IntervalTrigger(minutes=5),
+        id="gmail_auto_sync",
         replace_existing=True,
     )
 
@@ -265,6 +274,34 @@ async def drift_watchdog_job() -> None:
                 flagged_total += 1
 
     print(f"🔍 [drift_watchdog] flagged {flagged_total} bill(s) as drift_flagged")
+
+
+async def gmail_auto_sync_job() -> None:
+    """Every 5 minutes — sync each user's Gmail evidence channel (bank/
+    mobile-money alerts, purchase receipts, subscriptions). No-op per user
+    if Gmail hasn't been connected yet."""
+    from services.evidence.email_channel import sync_gmail
+
+    db = get_firestore()
+    users = db.collection("users").stream()
+
+    for user_doc in users:
+        if not user_doc.to_dict():
+            continue
+        uid = user_doc.id
+        try:
+            result = await sync_gmail(uid, db)
+        except Exception as e:
+            print(f"📧 [gmail_auto_sync] uid={uid} failed: {e}")
+            continue
+
+        if result.get("error"):
+            continue  # not connected yet, or a transient failure — retried next cycle
+        if result.get("ingested"):
+            print(
+                f"📧 [gmail_auto_sync] uid={uid} ingested={result['ingested']} "
+                f"matched={result['matched']} ambiguous={result['ambiguous']}"
+            )
 
 
 def _days_to_maturity(data: dict | None) -> int | None:

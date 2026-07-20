@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,23 +12,31 @@ import 'widgets/bill_brand.dart';
 // Shared dark palette (matches bills_screen).
 const _bg = Color(0xFF0B0B0D);
 
-/// BNPL-style bill detail: a branded summary card on top and a synthesized
-/// 4-instalment "payments schedule" below. Opened by tapping a bill tab.
+/// BNPL-style bill detail: a branded summary card on top and a "payments
+/// schedule" below showing the current bill (paid in full, in one go) plus
+/// the next few upcoming full-amount due dates. Opened by tapping a bill tab.
 ///
-/// The app models a bill as a single recurring charge, so the instalment plan
-/// is derived: [BillModel.amount] split into 4 equal parts across the next 4
-/// billing cycles, with the funded portion ([BillModel.allocatedAmount]) shown
-/// as already paid.
-class BillDetailScreen extends ConsumerWidget {
+/// Flow: tap the circle on the current-cycle row to arm it ("this is the
+/// bill I want to pay"), then drag the slider all the way across to confirm.
+/// Paying always settles [BillModel.amount] in full; [BillResetService]
+/// advances [BillModel.nextDueDate] to the next cycle once it passes.
+class BillDetailScreen extends ConsumerStatefulWidget {
   final String billId;
   final BillModel? initial;
 
   const BillDetailScreen({super.key, required this.billId, this.initial});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<BillDetailScreen> createState() => _BillDetailScreenState();
+}
+
+class _BillDetailScreenState extends ConsumerState<BillDetailScreen> {
+  bool _armed = false;
+
+  @override
+  Widget build(BuildContext context) {
     final bills = ref.watch(billsStreamProvider).valueOrNull;
-    final bill = _find(bills, billId) ?? initial;
+    final bill = _find(bills, widget.billId) ?? widget.initial;
 
     if (bill == null) {
       // Bill was deleted (or the stream hasn't loaded and nothing was passed).
@@ -68,7 +78,11 @@ class BillDetailScreen extends ConsumerWidget {
                       bill: bill,
                       brand: brand,
                       schedule: schedule,
-                      onPay: () => _pay(context, ref, bill),
+                      armed: _armed,
+                      onSelectCurrent: bill.isPaid
+                          ? null
+                          : () => setState(() => _armed = !_armed),
+                      onConfirmPay: () => _pay(bill),
                     ),
                   ],
                 ),
@@ -90,51 +104,50 @@ class BillDetailScreen extends ConsumerWidget {
     return null;
   }
 
-  Future<void> _pay(BuildContext context, WidgetRef ref, BillModel bill) async {
-    if (bill.isPaid) return;
+  Future<void> _pay(BillModel bill) async {
+    if (bill.isPaid || !_armed) return;
     await ref.read(billRepositoryProvider).markPaid(bill.id);
-    if (context.mounted) context.pop();
+    if (mounted) {
+      setState(() => _armed = false);
+      context.pop();
+    }
   }
 }
 
-// ── Instalment model + synthesis ─────────────────────────────────────────────
+// ── Schedule model + synthesis ───────────────────────────────────────────────
 
 class _Instalment {
   final int index; // 1-based
   final DateTime date;
   final double amount;
   final bool paid;
+  final bool current; // true only for the next payable cycle (index 0)
 
   const _Instalment({
     required this.index,
     required this.date,
     required this.amount,
     required this.paid,
+    required this.current,
   });
 }
 
-const _kInstalments = 4;
+const _kUpcoming = 4;
 
+/// The bill is always paid in full, in one go. This builds the current
+/// payable cycle plus a preview of the next few full-amount due dates —
+/// there is no partial/instalment state.
 List<_Instalment> _buildSchedule(BillModel bill) {
-  final each = bill.amount / _kInstalments;
-  final int paidCount;
-  if (bill.isPaid) {
-    paidCount = _kInstalments;
-  } else if (each <= 0) {
-    paidCount = 0;
-  } else {
-    paidCount = (bill.allocatedAmount / each).floor().clamp(0, _kInstalments);
-  }
-
   var date = bill.nextDueDate;
   return [
-    for (var i = 0; i < _kInstalments; i++)
+    for (var i = 0; i < _kUpcoming; i++)
       () {
         final inst = _Instalment(
           index: i + 1,
           date: date,
-          amount: each,
-          paid: i < paidCount,
+          amount: bill.amount,
+          paid: i == 0 && bill.isPaid,
+          current: i == 0,
         );
         date = _advance(date, bill.frequency);
         return inst;
@@ -385,13 +398,17 @@ class _SchedulePanel extends StatelessWidget {
   final BillModel bill;
   final BillBrand brand;
   final List<_Instalment> schedule;
-  final VoidCallback onPay;
+  final bool armed;
+  final VoidCallback? onSelectCurrent;
+  final VoidCallback onConfirmPay;
 
   const _SchedulePanel({
     required this.bill,
     required this.brand,
     required this.schedule,
-    required this.onPay,
+    required this.armed,
+    required this.onSelectCurrent,
+    required this.onConfirmPay,
   });
 
   @override
@@ -428,7 +445,13 @@ class _SchedulePanel extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   for (var i = 0; i < schedule.length; i++) ...[
-                    _ScheduleRow(inst: schedule[i], currency: bill.currency),
+                    _ScheduleRow(
+                      inst: schedule[i],
+                      currency: bill.currency,
+                      brand: brand,
+                      armed: schedule[i].current && armed,
+                      onSelect: schedule[i].current ? onSelectCurrent : null,
+                    ),
                     if (i != schedule.length - 1)
                       Divider(
                         color: Colors.white.withValues(alpha: 0.06),
@@ -436,10 +459,11 @@ class _SchedulePanel extends StatelessWidget {
                       ),
                   ],
                   const SizedBox(height: 16),
-                  _PayNowButton(
+                  _SlideToPayButton(
                     paid: bill.isPaid,
+                    armed: armed,
                     brand: brand,
-                    onTap: onPay,
+                    onConfirm: onConfirmPay,
                   ),
                 ],
               ),
@@ -454,16 +478,24 @@ class _SchedulePanel extends StatelessWidget {
 class _ScheduleRow extends StatelessWidget {
   final _Instalment inst;
   final String currency;
+  final BillBrand brand;
+  final bool armed;
+  final VoidCallback? onSelect;
 
-  const _ScheduleRow({required this.inst, required this.currency});
+  const _ScheduleRow({
+    required this.inst,
+    required this.currency,
+    required this.brand,
+    required this.armed,
+    required this.onSelect,
+  });
 
   @override
   Widget build(BuildContext context) {
-    // Paid rows are dimmed; the pending ones read at full strength.
-    final primary =
-        Colors.white.withValues(alpha: inst.paid ? 0.42 : 0.92);
-    final secondary =
-        Colors.white.withValues(alpha: inst.paid ? 0.35 : 0.62);
+    // Future / already-paid rows are dimmed; the actionable row reads full.
+    final dim = !inst.current && !inst.paid;
+    final primary = Colors.white.withValues(alpha: dim ? 0.5 : 0.92);
+    final secondary = Colors.white.withValues(alpha: dim ? 0.4 : 0.62);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 15),
@@ -472,7 +504,7 @@ class _ScheduleRow extends StatelessWidget {
           SizedBox(
             width: 34,
             child: Text(
-              '${inst.index}/$_kInstalments',
+              inst.current ? 'DUE' : '+${inst.index - 1}',
               style: TextStyle(
                 color: secondary,
                 fontSize: 13,
@@ -501,22 +533,46 @@ class _ScheduleRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 16),
-          _StatusDot(paid: inst.paid),
+          _StatusDot(
+            paid: inst.paid,
+            selectable: onSelect != null,
+            armed: armed,
+            brandColor: brand.color,
+            onTap: onSelect,
+          ),
         ],
       ),
     );
   }
 }
 
+/// The select-bill control at the end of each row.
+///
+/// - Paid → solid white check.
+/// - Current & armed → filled in the brand colour ("this is the bill I want
+///   to pay").
+/// - Current & unarmed → tappable outline ring.
+/// - Future rows → plain disabled outline ring (not yet payable).
 class _StatusDot extends StatelessWidget {
   final bool paid;
+  final bool selectable;
+  final bool armed;
+  final Color brandColor;
+  final VoidCallback? onTap;
 
-  const _StatusDot({required this.paid});
+  const _StatusDot({
+    required this.paid,
+    required this.selectable,
+    required this.armed,
+    required this.brandColor,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
+    Widget dot;
     if (paid) {
-      return Container(
+      dot = Container(
         width: 26,
         height: 26,
         decoration: const BoxDecoration(
@@ -525,75 +581,185 @@ class _StatusDot extends StatelessWidget {
         ),
         child: const Icon(Icons.check_rounded, size: 16, color: Color(0xFF15150F)),
       );
+    } else if (armed) {
+      dot = Container(
+        width: 26,
+        height: 26,
+        decoration: BoxDecoration(color: brandColor, shape: BoxShape.circle),
+        child: const Icon(Icons.check_rounded, size: 16, color: Colors.white),
+      );
+    } else {
+      dot = Container(
+        width: 26,
+        height: 26,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Colors.white.withValues(alpha: selectable ? 0.6 : 0.25),
+            width: 1.6,
+          ),
+        ),
+      );
     }
-    return Container(
-      width: 26,
-      height: 26,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.white.withValues(alpha: 0.4), width: 1.6),
-      ),
+
+    if (!selectable) return dot;
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Padding(padding: const EdgeInsets.all(6), child: dot),
     );
   }
 }
 
-class _PayNowButton extends StatelessWidget {
+/// Drag-to-confirm payment slider. Disabled until the current-cycle row has
+/// been armed via its select circle; dragging the thumb to the end pays the
+/// bill in full.
+class _SlideToPayButton extends StatefulWidget {
   final bool paid;
+  final bool armed;
   final BillBrand brand;
-  final VoidCallback onTap;
+  final VoidCallback onConfirm;
 
-  const _PayNowButton({
+  const _SlideToPayButton({
     required this.paid,
+    required this.armed,
     required this.brand,
-    required this.onTap,
+    required this.onConfirm,
   });
 
   @override
+  State<_SlideToPayButton> createState() => _SlideToPayButtonState();
+}
+
+class _SlideToPayButtonState extends State<_SlideToPayButton>
+    with SingleTickerProviderStateMixin {
+  static const _thumbSize = 46.0;
+  static const _trackHeight = 58.0;
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
+  bool _dragging = false;
+  bool _confirmed = false;
+
+  @override
+  void didUpdateWidget(covariant _SlideToPayButton old) {
+    super.didUpdateWidget(old);
+    if (!widget.armed && old.armed) {
+      _reset();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _reset() {
+    _confirmed = false;
+    _controller.animateTo(0, curve: Curves.easeOut);
+  }
+
+  void _onDragUpdate(DragUpdateDetails details, double maxDx) {
+    if (!widget.armed || widget.paid || _confirmed || maxDx <= 0) return;
+    final next = (_controller.value * maxDx + details.delta.dx) / maxDx;
+    _controller.value = next.clamp(0.0, 1.0);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!widget.armed || widget.paid || _confirmed) return;
+    setState(() => _dragging = false);
+    if (_controller.value > 0.82) {
+      _confirmed = true;
+      _controller.animateTo(1.0, curve: Curves.easeOut).whenComplete(() {
+        widget.onConfirm();
+      });
+    } else {
+      _controller.animateTo(0, curve: Curves.easeOut);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: paid ? null : onTap,
-      child: Container(
-        height: 58,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: paid ? 0.06 : 0.14),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Container(
-                  width: 46,
-                  height: 46,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
+    final paid = widget.paid;
+    final enabled = widget.armed && !paid;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxDx = math.max(0.0, constraints.maxWidth - _thumbSize - 12);
+        return Container(
+          width: double.infinity,
+          height: _trackHeight,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: paid ? 0.06 : 0.14),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+          ),
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) {
+              final dx = paid ? maxDx : _controller.value * maxDx;
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  Text(
                     paid
-                        ? Icons.check_rounded
-                        : Icons.keyboard_double_arrow_right_rounded,
-                    color: paid ? const Color(0xFF15150F) : brand.color,
-                    size: 22,
+                        ? 'Paid'
+                        : (widget.armed ? 'Slide to pay' : 'Select bill above'),
+                    style: TextStyle(
+                      color: Colors.white.withValues(
+                        alpha: enabled || paid ? 1 : 0.5,
+                      ),
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                ),
-              ),
-            ),
-            Text(
-              paid ? 'Paid' : 'Pay now',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 15.5,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ],
-        ),
-      ),
+                  Positioned(
+                    left: 6 + dx,
+                    child: GestureDetector(
+                      onHorizontalDragStart: enabled
+                          ? (_) => setState(() => _dragging = true)
+                          : null,
+                      onHorizontalDragUpdate: enabled
+                          ? (d) => _onDragUpdate(d, maxDx)
+                          : null,
+                      onHorizontalDragEnd: enabled ? _onDragEnd : null,
+                      child: Container(
+                        width: _thumbSize,
+                        height: _thumbSize,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(
+                            alpha: enabled || paid ? 1 : 0.5,
+                          ),
+                          shape: BoxShape.circle,
+                          boxShadow: _dragging
+                              ? [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.3),
+                                    blurRadius: 10,
+                                    offset: const Offset(0, 3),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Icon(
+                          paid
+                              ? Icons.check_rounded
+                              : Icons.keyboard_double_arrow_right_rounded,
+                          color: paid ? const Color(0xFF15150F) : widget.brand.color,
+                          size: 22,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }

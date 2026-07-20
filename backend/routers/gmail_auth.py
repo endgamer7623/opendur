@@ -12,12 +12,19 @@ Scope: gmail.readonly only — DUR never modifies messages.
 from __future__ import annotations
 
 import json
+import os
+import webbrowser
 from pathlib import Path
 
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from core.config import get_settings
+
+# Google silently appends openid/userinfo.profile/userinfo.email to whatever
+# scope we request (standard behaviour, not something we asked for) —
+# oauthlib rejects any scope mismatch by default unless relaxed.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 router = APIRouter(prefix="/gmail", tags=["gmail"])
 
@@ -48,6 +55,11 @@ async def gmail_auth():
         )
 
     from google_auth_oauthlib.flow import Flow
+    # PKCE off: /auth and /callback are separate HTTP requests, each building
+    # its own Flow instance, so a code_verifier auto-generated here can never
+    # reach the /callback instance that needs it for the token exchange
+    # (Google then rejects with "invalid_grant: Missing code verifier").
+    # Not needed anyway — this is a confidential "web" client with a secret.
     flow = Flow.from_client_config(
         {
             "web": {
@@ -59,6 +71,7 @@ async def gmail_auth():
         },
         scopes=_SCOPES,
         redirect_uri=_REDIRECT_URI,
+        autogenerate_code_verifier=False,
     )
     auth_url, _ = flow.authorization_url(
         access_type="offline",
@@ -91,6 +104,7 @@ async def gmail_callback(code: str = "", error: str = ""):
             },
             scopes=_SCOPES,
             redirect_uri=_REDIRECT_URI,
+            autogenerate_code_verifier=False,
         )
         flow.fetch_token(code=code)
         creds = flow.credentials
@@ -104,7 +118,8 @@ async def gmail_callback(code: str = "", error: str = ""):
         }))
         return HTMLResponse(
             "<h2>Gmail authorized!</h2>"
-            "<p>DUR can now sync Netflix and Spotify receipts. You can close this tab.</p>"
+            "<p>DUR can now sync bank/mobile-money alerts, purchase receipts, "
+            "and subscription receipts from your inbox. You can close this tab.</p>"
         )
     except Exception as e:
         return HTMLResponse(f"<h2>Token exchange failed</h2><p>{e}</p>", status_code=500)
@@ -113,3 +128,13 @@ async def gmail_callback(code: str = "", error: str = ""):
 @router.get("/status")
 async def gmail_status():
     return {"authorized": _is_authorized()}
+
+
+@router.post("/connect")
+async def gmail_connect():
+    """Open the system browser to the OAuth flow — called from the Flutter
+    evidence panel's "Connect Google Account" tap, avoids needing an
+    in-app OAuth webview on the Flutter side.
+    """
+    webbrowser.open("http://127.0.0.1:8000/api/v1/gmail/auth")
+    return {"opened": True}

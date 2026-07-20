@@ -16,16 +16,18 @@ import 'package:opendur/core/utils/currency_formatter.dart';
 import 'package:opendur/features/ai_assistant/data/bank_statement_parser.dart';
 import 'package:opendur/features/ai_assistant/data/chat_repository.dart';
 import 'package:opendur/features/ai_assistant/data/pdf_bank_statement_parser.dart';
-import 'package:opendur/features/trading/data/trading_repository.dart';
 import 'package:opendur/features/ai_assistant/domain/bank_transaction_model.dart';
 import 'package:opendur/features/ai_assistant/domain/chat_message_model.dart';
 import 'package:opendur/features/bills/domain/bill_model.dart';
 import 'package:opendur/features/bills/presentation/bills_providers.dart';
 import 'package:opendur/features/dashboard/presentation/dashboard_providers.dart';
+import 'package:opendur/features/dashboard/presentation/dashboard_screen.dart'
+    show showNavMenu;
 import 'package:opendur/features/income/domain/income_entry_model.dart';
 import 'package:opendur/features/investments/domain/investment_model.dart';
 import 'package:opendur/features/investments/presentation/investment_providers.dart';
 import 'package:opendur/features/savings/domain/savings_goal_model.dart';
+import 'dur_theme.dart';
 import 'widgets/dur_avatar.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/typing_indicator.dart';
@@ -303,19 +305,6 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
 
   // ── Statement upload (CSV or PDF) ──────────────────────────────────────────
 
-  // Trading CSV headers: any of these in the first row → route to trading analysis.
-  static const _tradingHeaders = [
-    'ticket', 'open time', 'close time', 'open price', 'close price',
-    'profit', 'symbol', 'deal', 'order', 'entry', 'direction',
-    's/l', 't/p', 'swap', 'commission', 'volume', 'size',
-  ];
-
-  static bool _isTradingCsv(String firstLine) {
-    final lower = firstLine.toLowerCase();
-    final matches = _tradingHeaders.where((h) => lower.contains(h)).length;
-    return matches >= 3;
-  }
-
   Future<void> _uploadStatement() async {
     FilePickerResult? result;
     try {
@@ -339,7 +328,6 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
     final ext = (file.extension ?? '').toLowerCase();
     final isPdf = ext == 'pdf';
 
-    // For CSVs: peek at the first line to detect trading exports.
     if (!isPdf) {
       String content;
       try {
@@ -359,13 +347,6 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
         return;
       }
 
-      final firstLine = content.split('\n').first;
-      if (_isTradingCsv(firstLine)) {
-        await _uploadTradingCsv(file);
-        return;
-      }
-
-      // Bank statement flow (existing)
       List<BankTransactionModel> txns;
       try {
         txns = BankStatementParser.parse(content);
@@ -441,61 +422,17 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
     );
   }
 
-  Future<void> _uploadTradingCsv(PlatformFile file) async {
-    if (file.path == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Cannot access trading CSV file path.')),
-        );
-      }
-      return;
-    }
+  // ── Nav menu ───────────────────────────────────────────────────────────────
 
-    setState(() => _isTyping = true);
-    ref.read(_messagesProvider.notifier).addTyping();
-    _scrollToBottom();
-
-    try {
-      final result = await TradingRepository().analyzeCSV(file.path!);
-
-      if (!mounted) return;
-
-      final replyMsg = ChatMessageModel(
-        id: const Uuid().v4(),
-        role: ChatRole.assistant,
-        content: result.reply,
-        timestamp: DateTime.now(),
-      );
-      ref.read(_messagesProvider.notifier).replaceTyping(replyMsg);
-      _scrollToBottom();
-
-      if (result.reply.isNotEmpty) _voice.speak(result.reply);
-
-      // Notify about investment creation/update
-      if (result.investmentAction == 'created' || result.investmentAction == 'updated') {
-        final pnlStr = result.netPnl >= 0
-            ? '+\$${result.netPnl.toStringAsFixed(2)}'
-            : '-\$${result.netPnl.abs().toStringAsFixed(2)}';
-        final msg = result.investmentAction == 'created'
-            ? '💱 Trading investment created ($pnlStr net P&L). View it in the Investments tab.'
-            : '💱 Trading investment updated ($pnlStr added). Check your portfolio.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(msg),
-            duration: const Duration(seconds: 5),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to analyze trading CSV: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isTyping = false);
-    }
+  /// Fully stops any in-flight TTS/mic activity *before* the popup opens —
+  /// tapping a destination from there disposes this screen via router.go(),
+  /// and flutter_tts's native Windows plugin crashes (access violation) if a
+  /// speak() completion callback is still in flight when that happens. Doing
+  /// an unawaited stop from dispose() is too late; this awaits it up front.
+  Future<void> _openNavMenu() async {
+    await _voice.stopSpeaking();
+    await _voice.stopListening();
+    if (mounted) showNavMenu(context);
   }
 
   // ── Voice mode ─────────────────────────────────────────────────────────────
@@ -679,9 +616,11 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
     final hasStatement = txns.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: AppColors.lightBg,
+      backgroundColor: durBg,
       appBar: AppBar(
-        backgroundColor: AppColors.lightBg,
+        backgroundColor: durBg,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         title: Row(
           children: [
             const DurAvatar(size: 32),
@@ -690,15 +629,14 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(AppStrings.assistantName,
-                    style: AppTextStyles.headlineSmall),
+                    style: AppTextStyles.headlineSmall
+                        .copyWith(color: Colors.white)),
                 Text(
                   hasStatement
                       ? '${txns.length} transactions loaded'
                       : 'Personal AI Accountant',
                   style: AppTextStyles.bodySmall.copyWith(
-                    color: hasStatement
-                        ? AppColors.cardGradientStart
-                        : null,
+                    color: hasStatement ? durAccent : Colors.white54,
                   ),
                 ),
               ],
@@ -708,7 +646,7 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
         actions: [
           if (hasStatement)
             IconButton(
-              icon: const Icon(Icons.close, size: 18),
+              icon: const Icon(Icons.close, size: 18, color: Colors.white70),
               tooltip: 'Clear bank statement',
               onPressed: () =>
                   ref.read(_bankTxnsProvider.notifier).clear(),
@@ -718,12 +656,14 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
               _voiceMode
                   ? Icons.headset_mic
                   : Icons.headset_mic_outlined,
-              color: _voiceMode
-                  ? AppColors.cardGradientStart
-                  : null,
+              color: _voiceMode ? durAccent : Colors.white70,
             ),
             tooltip: _voiceMode ? 'Exit voice mode' : 'Voice mode',
             onPressed: _toggleVoiceMode,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 12),
+            child: _GridMenuButton(onTap: _openNavMenu),
           ),
         ],
       ),
@@ -757,15 +697,14 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                               Container(
                                 padding: const EdgeInsets.all(12),
                                 decoration: BoxDecoration(
-                                  color: AppColors.lightSurface,
+                                  color: durSurface,
                                   borderRadius: const BorderRadius.only(
                                     topLeft: Radius.circular(16),
                                     topRight: Radius.circular(16),
                                     bottomRight: Radius.circular(16),
                                     bottomLeft: Radius.circular(4),
                                   ),
-                                  border: Border.all(
-                                      color: AppColors.lightBorder),
+                                  border: Border.all(color: durBorder),
                                 ),
                                 child: const TypingIndicator(),
                               ),
@@ -792,11 +731,11 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                       onTap: () => _sendMessage(p),
                       child: Chip(
                         label: Text(p,
-                            style: AppTextStyles.labelSmall,
+                            style: AppTextStyles.labelSmall
+                                .copyWith(color: Colors.white70),
                             maxLines: 1),
-                        backgroundColor: AppColors.lightSurface,
-                        side: const BorderSide(
-                            color: AppColors.lightBorder),
+                        backgroundColor: durSurface,
+                        side: const BorderSide(color: durBorder),
                       ),
                     ),
                   );
@@ -811,10 +750,9 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
           // ── Input bar ────────────────────────────────────────────────
           Container(
             padding: const EdgeInsets.fromLTRB(8, 8, 16, 16),
-            decoration: BoxDecoration(
-              color: AppColors.lightSurface,
-              border: const Border(
-                  top: BorderSide(color: AppColors.lightBorder)),
+            decoration: const BoxDecoration(
+              color: durSurface,
+              border: Border(top: BorderSide(color: durBorder)),
             ),
             child: SafeArea(
               top: false,
@@ -826,9 +764,7 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                       hasStatement
                           ? Icons.attach_file
                           : Icons.upload_file_outlined,
-                      color: hasStatement
-                          ? AppColors.cardGradientStart
-                          : AppColors.lightTextMuted,
+                      color: hasStatement ? durAccent : Colors.white38,
                     ),
                     tooltip: AppStrings.uploadStatement,
                     onPressed: _isTyping ? null : _uploadStatement,
@@ -839,13 +775,15 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                       maxLines: null,
                       textInputAction: TextInputAction.send,
                       onSubmitted: _sendMessage,
-                      decoration: const InputDecoration(
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(
                         hintText: AppStrings.askDur,
+                        hintStyle: const TextStyle(color: Colors.white38),
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         fillColor: Colors.transparent,
-                        contentPadding: EdgeInsets.symmetric(
+                        contentPadding: const EdgeInsets.symmetric(
                             horizontal: 4, vertical: 8),
                       ),
                     ),
@@ -854,13 +792,11 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                     icon: _isListening
                         ? const Icon(Icons.mic, color: Colors.red)
                         : _isSpeaking
-                            ? Icon(Icons.volume_up,
-                                color: AppColors.cardGradientStart)
+                            ? Icon(Icons.volume_up, color: durAccent)
                             : Icon(
                                 Icons.mic_none_outlined,
-                                color: _voiceMode
-                                    ? AppColors.cardGradientStart
-                                    : AppColors.lightTextMuted,
+                                color:
+                                    _voiceMode ? durAccent : Colors.white38,
                               ),
                     tooltip: _isListening
                         ? 'Stop listening'
@@ -871,7 +807,7 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.send_rounded),
-                    color: AppColors.cardGradientStart,
+                    color: durAccent,
                     onPressed: _isTyping
                         ? null
                         : () => _sendMessage(_inputCtrl.text),
@@ -881,6 +817,54 @@ class _DurChatScreenState extends ConsumerState<DurChatScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ── Grid menu button (four-sector square) ────────────────────────────────────
+
+class _GridMenuButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _GridMenuButton({required this.onTap});
+
+  Widget _tile() => Container(
+        width: 9,
+        height: 9,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(2.5),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 42,
+        height: 42,
+        decoration: const BoxDecoration(
+          color: durSurface,
+          shape: BoxShape.circle,
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [_tile(), const SizedBox(width: 3), _tile()],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [_tile(), const SizedBox(width: 3), _tile()],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -915,10 +899,9 @@ class _StatementBanner extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.cardGradientStart.withValues(alpha: 0.06),
+        color: durAccent.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-            color: AppColors.cardGradientStart.withValues(alpha: 0.25)),
+        border: Border.all(color: durAccent.withValues(alpha: 0.3)),
       ),
       child: Row(
         children: [
@@ -933,7 +916,7 @@ class _StatementBanner extends StatelessWidget {
                   'In ${CurrencyFormatter.compact(credits)} · '
                   'Out ${CurrencyFormatter.compact(debits)}',
                   style: AppTextStyles.labelSmall.copyWith(
-                    color: AppColors.cardGradientStart,
+                    color: durAccent,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -943,15 +926,15 @@ class _StatementBanner extends StatelessWidget {
                       'Net: ${isPositive ? '+' : ''}${CurrencyFormatter.compact(netFlow)}',
                       style: AppTextStyles.labelSmall.copyWith(
                         color: isPositive
-                            ? const Color(0xFF2E7D32)
-                            : const Color(0xFFD32F2F),
+                            ? AppColors.positive
+                            : AppColors.negative,
                       ),
                     ),
                     if (topCat != null) ...[
                       Text(
                         '  ·  Top: ${topCat.key}',
                         style: AppTextStyles.labelSmall.copyWith(
-                          color: AppColors.lightTextMuted,
+                          color: Colors.white38,
                         ),
                       ),
                     ],
@@ -986,9 +969,7 @@ class _ListeningBanner extends StatelessWidget {
             child: Text(
               transcript.isEmpty ? 'Listening…' : transcript,
               style: AppTextStyles.bodySmall.copyWith(
-                color: transcript.isEmpty
-                    ? AppColors.lightTextMuted
-                    : AppColors.lightTextPrimary,
+                color: transcript.isEmpty ? Colors.white38 : Colors.white,
                 fontStyle: transcript.isEmpty
                     ? FontStyle.italic
                     : FontStyle.normal,
@@ -1038,16 +1019,14 @@ class _QuickPromptsView extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(
                       horizontal: 14, vertical: 13),
                   decoration: BoxDecoration(
-                    color: AppColors.cardGradientStart.withValues(alpha: 0.08),
+                    color: durAccent.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: AppColors.cardGradientStart.withValues(alpha: 0.35),
-                    ),
+                    border: Border.all(color: durAccent.withValues(alpha: 0.35)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.upload_file_outlined,
-                          color: AppColors.cardGradientStart, size: 20),
+                      Icon(Icons.upload_file_outlined,
+                          color: durAccent, size: 20),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
@@ -1055,18 +1034,17 @@ class _QuickPromptsView extends StatelessWidget {
                           children: [
                             Text(AppStrings.uploadStatement,
                                 style: AppTextStyles.bodyMedium.copyWith(
-                                    color: AppColors.cardGradientStart,
+                                    color: durAccent,
                                     fontWeight: FontWeight.w600)),
                             Text(
                               'CSV or PDF — Dur analyzes spending and gives accountant-level advice',
                               style: AppTextStyles.bodySmall.copyWith(
-                                  color: AppColors.lightTextMuted),
+                                  color: Colors.white38),
                             ),
                           ],
                         ),
                       ),
-                      const Icon(Icons.arrow_forward_ios,
-                          size: 14, color: AppColors.cardGradientStart),
+                      Icon(Icons.arrow_forward_ios, size: 14, color: durAccent),
                     ],
                   ),
                 ),
@@ -1074,7 +1052,8 @@ class _QuickPromptsView extends StatelessWidget {
 
               const SizedBox(height: 16),
               Text('Or ask a question',
-                  style: AppTextStyles.labelLarge),
+                  style: AppTextStyles.labelLarge
+                      .copyWith(color: Colors.white)),
               const SizedBox(height: 12),
 
               ..._quickPrompts.map(
@@ -1087,19 +1066,19 @@ class _QuickPromptsView extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 12),
                       decoration: BoxDecoration(
-                        color: AppColors.lightSurface,
+                        color: durSurface,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.lightBorder),
+                        border: Border.all(color: durBorder),
                       ),
                       child: Row(
                         children: [
                           Expanded(
                             child: Text(p,
-                                style: AppTextStyles.bodyMedium),
+                                style: AppTextStyles.bodyMedium
+                                    .copyWith(color: Colors.white)),
                           ),
                           const Icon(Icons.arrow_forward_ios,
-                              size: 14,
-                              color: AppColors.lightTextMuted),
+                              size: 14, color: Colors.white38),
                         ],
                       ),
                     ),
